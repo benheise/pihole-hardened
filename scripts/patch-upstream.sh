@@ -1,8 +1,9 @@
 #!/bin/sh
-# Run once at image build (see Dockerfile). Closes two places where upstream's
-# container scripts let root write through a path that belongs to the
-# unprivileged "pihole" user. FTL runs as that user, so these paths are what
-# a compromised FTL could tamper with to reach root inside the container:
+# Run once at image build (see Dockerfile). Changes five things in upstream's
+# container scripts. The first two close places where root writes through a
+# path that belongs to the unprivileged "pihole" user. FTL runs as that user,
+# so these paths are what a compromised FTL could tamper with to reach root
+# inside the container:
 #
 #  1. /crontab.txt (root's crontab): the weekly gravity job redirects its
 #     output to a log in /var/log/pihole, and root's shell opens that redirect
@@ -16,21 +17,42 @@
 # Found 2026-11-19. This goes to Pi-hole as a private security report, and
 # the full write-up stays out of this repository until upstream has released
 # a fix.
+#
+# The other three take root, or the cleartext password, out of places that
+# don't need them (red-team review of 2026-12-06, findings M3 and L2):
+#
+#  3. /crontab.txt: the daily update checker (curl to api.github.com, jq,
+#     writes /etc/pihole/versions) runs as the pihole user, like gravity.
+#
+#  4. The logrotate config: upstream's "# su #" placeholder is filled in only
+#     by the bare-metal installer, so in the container root rotated the logs
+#     in pihole's own directory. "su pihole pihole" makes logrotate do that
+#     work as pihole.
+#
+#  5. bash_functions.sh, setup_web_password(): upstream exports the password
+#     from the Docker secret as FTLCONF_webserver_api_password, so it stays in
+#     cleartext in the environment of FTL, crond and every cron job for the
+#     life of the container. Instead it is stored as a hash in pihole.toml
+#     with "pihole-FTL --config", the way start.sh already sets other keys,
+#     before crond or FTL start. Side effect: the password is no longer
+#     read-only in the web interface; the next start sets it from the secret
+#     again.
 # The patches are pattern-based: when upstream changes or fixes a line, the
 # pattern no longer matches and the file is left alone. The behaviour is what
 # CI enforces, not the text: scripts/smoke-test.sh plants symlinks as the
 # pihole user and fails if root writes through them.
 #
-# usage: patch-upstream.sh <crontab.txt> <bash_functions.sh>
+# usage: patch-upstream.sh <crontab.txt> <bash_functions.sh> <logrotate config>
 set -eu
-CRON=${1:?crontab}; FUNCS=${2:?bash_functions.sh}
+CRON=${1:?crontab}; FUNCS=${2:?bash_functions.sh}; LOGROTATE=${3:?logrotate config}
 
-# ---- 1. cron jobs that redirect into a pihole-owned directory run as pihole ----
+# ---- 1 and 3. cron jobs that redirect into a pihole-owned directory, and the ----
+# ----          update checker, run as pihole                                 ----
 tmp=$(mktemp)
 awk '
   /^[[:space:]]*#/ || NF < 6 { print; next }
   # a job whose command redirects output into /var/log/pihole or /etc/pihole
-  $0 ~ />[[:space:]]*\/(var\/log|etc)\/pihole\// && $0 !~ /setpriv/ && index($0, "\047") == 0 {
+  ($0 ~ />[[:space:]]*\/(var\/log|etc)\/pihole\// || $0 ~ /pihole updatechecker/) && $0 !~ /setpriv/ && index($0, "\047") == 0 {
     # keep the five schedule fields exactly as written: start.sh randomizes
     # the times with sed patterns that depend on their spacing
     rest = $0; sched = ""
@@ -53,4 +75,25 @@ if grep -Eq '^[[:space:]]*echo "[^"]*" >/etc/pihole/adlists\.list$' "$FUNCS"; th
   echo "patch-upstream: adlists.list is created with noclobber" >&2
 else
   echo "patch-upstream: adlists.list redirect not found in $FUNCS (already changed upstream?)" >&2
+fi
+
+# ---- 4. logrotate works in pihole's log directory as pihole ----
+if grep -q '# su #' "$LOGROTATE"; then
+  sed -i 's/# su #/su pihole pihole/' "$LOGROTATE"
+  echo "patch-upstream: logrotate rotates the pihole logs as the pihole user" >&2
+else
+  echo "patch-upstream: '# su #' not found in $LOGROTATE (already changed upstream?)" >&2
+fi
+
+# ---- 5. the password from the secret file is stored as a hash, not exported ----
+if grep -Eq '^[[:space:]]*FTLCONF_webserver_api_password=\$\(<"/run/secrets/\$\{WEBPASSWORD_FILE\}"\)$' "$FUNCS" &&
+   grep -Eq '^[[:space:]]*export FTLCONF_webserver_api_password$' "$FUNCS"; then
+  sed -i -E \
+    -e 's|^([[:space:]]*)FTLCONF_webserver_api_password=\$\(<"/run/secrets/\$\{WEBPASSWORD_FILE\}"\)$|\1setFTLConfigValue "webserver.api.password" "$(<"/run/secrets/${WEBPASSWORD_FILE}")"|' \
+    -e '/^[[:space:]]*export FTLCONF_webserver_api_password$/d' \
+    -e 's|Setting FTLCONF_webserver_api_password from file|Setting the web interface password from file (stored as a hash)|' \
+    "$FUNCS"
+  echo "patch-upstream: the secret-file password is stored as a hash, not exported" >&2
+else
+  echo "patch-upstream: password export not found in $FUNCS (already changed upstream?)" >&2
 fi

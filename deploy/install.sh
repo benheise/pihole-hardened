@@ -16,17 +16,28 @@
 #      machine's time zone
 #   5. verifies the signed release, pulls the image and starts Pi-hole
 #      (update.sh does this, and rolls back if the container is not healthy)
-#   6. installs the daily update timer
+#   6. installs the daily update timer and, when asked, failure notifications
 # A Pi-hole container that already runs here (for example a Portainer stack)
 # is replaced, and its data folder and password are taken over.
 #
-# Safe to run again: it keeps the existing password, data and override file.
+# Safe to run again: it keeps the existing password, data, override file and
+# the settings below unless given again.
 #
 # options:
 #   --repo OWNER/REPO   GitHub repository that publishes the releases
 #   --dir PATH          install folder (default /opt/pihole)
 #   --yes               no questions: take the default answer to each
 #   --no-timer          do not install the daily update timer
+#   --listen ADDR       publish DNS (port 53) on this IPv4 address only, for
+#                       example the Pi's LAN address; "all" publishes it on
+#                       every interface, IPv6 included. Asked when not given.
+#   --soak-hours N      install a release only once it is N hours old
+#                       (default 48). With two Pi-holes, give one a shorter
+#                       soak than the other, so it is the canary.
+#   --update-time HH:MM when the nightly update check runs (default 04:30)
+#   --notify URL        ntfy-style URL that gets a message after each update
+#                       and each failed update (for example https://ntfy.sh/<topic>)
+#   --healthcheck URL   dead-man's switch pinged after each run (healthchecks.io)
 set -euo pipefail
 
 DEFAULT_REPO="benheise/pihole-hardened"
@@ -34,6 +45,7 @@ REPO=${REPO:-}
 DIR=/opt/pihole
 YES=0
 TIMER=1
+LISTEN="" SOAK="" UPDATE_TIME="" NOTIFY="" HCURL=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -41,6 +53,11 @@ while [ $# -gt 0 ]; do
     --dir) DIR=${2:?--dir needs a value}; shift 2 ;;
     --yes | -y) YES=1; shift ;;
     --no-timer) TIMER=0; shift ;;
+    --listen) LISTEN=${2:?--listen needs an address or "all"}; shift 2 ;;
+    --soak-hours) SOAK=${2:?--soak-hours needs a number}; shift 2 ;;
+    --update-time) UPDATE_TIME=${2:?--update-time needs HH:MM}; shift 2 ;;
+    --notify) NOTIFY=${2:?--notify needs a URL}; shift 2 ;;
+    --healthcheck) HCURL=${2:?--healthcheck needs a URL}; shift 2 ;;
     -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
@@ -78,6 +95,11 @@ if [ "$(id -u)" -ne 0 ]; then
   [ -n "$REPO" ] && args+=(--repo "$REPO")
   [ "$YES" = 1 ] && args+=(--yes)
   [ "$TIMER" = 0 ] && args+=(--no-timer)
+  [ -n "$LISTEN" ] && args+=(--listen "$LISTEN")
+  [ -n "$SOAK" ] && args+=(--soak-hours "$SOAK")
+  [ -n "$UPDATE_TIME" ] && args+=(--update-time "$UPDATE_TIME")
+  [ -n "$NOTIFY" ] && args+=(--notify "$NOTIFY")
+  [ -n "$HCURL" ] && args+=(--healthcheck "$HCURL")
   exec sudo bash "$0" "${args[@]}"
 fi
 case "$(uname -m)" in
@@ -87,6 +109,13 @@ case "$(uname -m)" in
   *) die "unsupported CPU '$(uname -m)'. The image is built for arm64, arm/v7 and amd64." ;;
 esac
 case "$DIR" in /*) ;; *) die "--dir must be an absolute path" ;; esac
+is_ipv4() { [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] && for o in "${BASH_REMATCH[@]:1}"; do [ "$o" -le 255 ] || return 1; done; }
+[ -z "$LISTEN" ] || [ "$LISTEN" = all ] || is_ipv4 "$LISTEN" || die "--listen takes an IPv4 address or \"all\""
+[ -z "$SOAK" ] || [[ "$SOAK" =~ ^[0-9]+$ ]] || die "--soak-hours takes a whole number of hours"
+[ -z "$UPDATE_TIME" ] || [[ "$UPDATE_TIME" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "--update-time takes HH:MM (24-hour)"
+for u in "$NOTIFY" "$HCURL"; do
+  [ -z "$u" ] || [[ "$u" =~ ^https?://[^[:space:]\'\"]+$ ]] || die "--notify and --healthcheck take an http(s) URL"
+done
 
 step "Checking this machine"
 ok "Linux on $ARCH, running as root"
@@ -256,13 +285,13 @@ TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 if [ -n "$SRC" ]; then
   cp "$SRC/deploy/docker-compose.yml" "$SRC/deploy/update.sh" "$SRC/scripts/verify-release.sh" \
-    "$SRC/deploy/pihole-update.service" "$SRC/deploy/pihole-update.timer" "$TMPD/"
+    "$SRC/deploy/pihole-update.service" "$SRC/deploy/pihole-update-notify.service" "$SRC/deploy/pihole-update.timer" "$TMPD/"
 else
   rel="https://github.com/$REPO/releases/latest/download"
   tag=$(curl -fsSL "$rel/image-digests.json" | jq -r .version) || die "could not read the latest release of $REPO. Is the repository public and does it have a release?"
   printf '%s' "$tag" | grep -Eq '^[A-Za-z0-9._-]+$' || die "unexpected release name '$tag'"
   raw="https://raw.githubusercontent.com/$REPO/$tag"
-  for f in deploy/docker-compose.yml deploy/update.sh scripts/verify-release.sh deploy/pihole-update.service deploy/pihole-update.timer; do
+  for f in deploy/docker-compose.yml deploy/update.sh scripts/verify-release.sh deploy/pihole-update.service deploy/pihole-update-notify.service deploy/pihole-update.timer; do
     curl -fsSL -o "$TMPD/$(basename "$f")" "$raw/$f" || die "could not download $f from $raw"
   done
   note "files taken from $REPO at release $tag"
@@ -380,11 +409,64 @@ else
   ok "docker-compose.override.yml (time zone $tz)"
 fi
 
-# ---------------------------------------------------------------- start
-step "Starting Pi-hole"
 set_kv() { # KEY value, in $DIR/.env
   if grep -q "^$1=" "$DIR/.env" 2>/dev/null; then sed -i "s|^$1=.*|$1=$2|" "$DIR/.env"; else echo "$1=$2" >>"$DIR/.env"; fi
 }
+envval() { sed -n "s/^$1=//p" "$DIR/.env" 2>/dev/null | tail -1; }
+touch "$DIR/.env"
+chmod 600 "$DIR/.env"
+
+# ---------------------------------------------------------------- where DNS is published
+# Docker publishes "53:53" on every interface, IPv6 included, ahead of ufw's
+# rules; with listeningMode ALL that answers anyone who can reach the Pi.
+step "Where DNS is published"
+addr=$( (ip route get 1.1.1.1 2>/dev/null || true) | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)
+[ -n "$LISTEN" ] || LISTEN=$(envval PIHOLE_LISTEN)
+if [ -z "$LISTEN" ]; then
+  static=n
+  if have nmcli; then
+    dev=$( (ip route show default 2>/dev/null || true) | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+    con=$(nmcli -g GENERAL.CONNECTION device show "$dev" 2>/dev/null || true)
+    [ "$(nmcli -g ipv4.method con show "$con" 2>/dev/null || true)" = manual ] && static=y
+  fi
+  note "Pi-hole can answer DNS on every interface of this machine (IPv6 included),"
+  note "or only on its LAN address ${addr:-(not found)}. The address must not change:"
+  note "give the machine a fixed address or a DHCP reservation first."
+  if [ -n "$addr" ] && ask "Publish DNS only on $addr?" "$static"; then LISTEN=$addr; else LISTEN=all; fi
+fi
+LISTEN_FILE="$DIR/docker-compose.listen.yml"
+if [ "$LISTEN" = all ]; then
+  rm -f "$LISTEN_FILE"
+  sed -i '/^COMPOSE_FILE=/d' "$DIR/.env"
+  ok "DNS is published on every interface"
+else
+  cv=$(docker compose version --short 2>/dev/null | sed 's/^v//')
+  if [ "$(printf '%s\n%s\n' "$cv" 2.24.4 | sort -V | head -1)" != 2.24.4 ]; then
+    warn "Docker Compose $cv cannot replace a port list (needs 2.24.4 or newer); DNS stays published on every interface."
+    LISTEN=all
+  else
+    {
+      echo "# Written by install.sh (--listen): DNS on $LISTEN only, admin page on this"
+      echo "# machine only. Your own port changes belong in docker-compose.override.yml,"
+      echo "# which is read after this file."
+      echo "services:"
+      echo "  pihole:"
+      echo "    ports: !override"
+      echo "      - \"$LISTEN:53:53/tcp\""
+      echo "      - \"$LISTEN:53:53/udp\""
+      echo "      - \"127.0.0.1:8443:443/tcp\""
+    } >"$LISTEN_FILE"
+    set_kv COMPOSE_FILE "docker-compose.yml:docker-compose.listen.yml:docker-compose.override.yml"
+    ok "DNS is published on $LISTEN only (docker-compose.listen.yml)"
+  fi
+fi
+set_kv PIHOLE_LISTEN "$LISTEN"
+[ -z "$SOAK" ] || set_kv MIN_RELEASE_AGE_HOURS "$SOAK"
+[ -z "$NOTIFY" ] || set_kv NOTIFY_URL "$NOTIFY"
+[ -z "$HCURL" ] || set_kv HEALTHCHECK_URL "$HCURL"
+
+# ---------------------------------------------------------------- start
+step "Starting Pi-hole"
 health() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' pihole 2>/dev/null || echo missing; }
 wait_healthy() {
   local s=starting
@@ -395,15 +477,16 @@ wait_healthy() {
   done
   echo "$s"
 }
-touch "$DIR/.env"
-chmod 600 "$DIR/.env"
 set_kv PIHOLE_REPO "$REPO"
 if [ "$OLD" = ours ]; then
-  # An install that is already running: update.sh replaces it and rolls back by itself
-  if ! REPO="$REPO" PIHOLE_DIR="$DIR" "$DIR/update.sh" 2>&1 | sed 's/^/    /'; then
+  # An install that is already running: update.sh replaces it, checks it and
+  # rolls back by itself. Running the installer is a deliberate act, so the
+  # release soak time does not apply here.
+  if ! REPO="$REPO" PIHOLE_DIR="$DIR" MIN_RELEASE_AGE_HOURS=0 "$DIR/update.sh" 2>&1 | sed 's/^/    /'; then
     die "the update did not go through; update.sh's message is above. The previous version keeps running."
   fi
-  [ "$(health)" = healthy ] || (cd "$DIR" && docker compose up -d pihole >/dev/null 2>&1) || true
+  # Apply changed settings (ports, compose file) even when the release is unchanged
+  (cd "$DIR" && docker compose up -d pihole >/dev/null 2>&1) || true
   ver=$(sed -n 's/^PIHOLE_VERSION=//p' "$DIR/.env")
 else
   # The release was verified and pulled above; start exactly that digest
@@ -432,9 +515,14 @@ fi
 if [ "$TIMER" = 1 ]; then
   step "Daily automatic updates"
   if [ -d /run/systemd/system ] && have systemctl; then
-    if ask "Install the timer that checks for a new verified release every night at about 04:30?"; then
+    if ask "Install the timer that checks for a new verified release every night at about ${UPDATE_TIME:-04:30}?"; then
       sed -e "s|^Environment=REPO=.*|Environment=REPO=$REPO|" -e "s|/opt/pihole|$DIR|g" "$TMPD/pihole-update.service" >/etc/systemd/system/pihole-update.service
+      sed -e "s|/opt/pihole|$DIR|g" "$TMPD/pihole-update-notify.service" >/etc/systemd/system/pihole-update-notify.service
       install -m 0644 "$TMPD/pihole-update.timer" /etc/systemd/system/pihole-update.timer
+      if [ -n "$UPDATE_TIME" ]; then
+        install -d /etc/systemd/system/pihole-update.timer.d
+        printf '[Timer]\nOnCalendar=\nOnCalendar=*-*-* %s\n' "$UPDATE_TIME" >/etc/systemd/system/pihole-update.timer.d/time.conf
+      fi
       systemctl daemon-reload
       systemctl enable --now pihole-update.timer >/dev/null 2>&1
       ok "pihole-update.timer enabled (see: systemctl list-timers pihole-update.timer)"
@@ -446,8 +534,19 @@ if [ "$TIMER" = 1 ]; then
   fi
 fi
 
+# ---------------------------------------------------------------- notifications and listeners
+if [ -n "$NOTIFY" ]; then   # a URL given in this run: prove it works
+  if curl -fsS -m 20 -H "Title: pihole-hardened on $(hostname)" --data-binary "Pi-hole $ver installed on $(hostname). Updates and failed updates will be reported here." \
+    "$(envval NOTIFY_URL)" >/dev/null 2>&1; then ok "test notification sent"
+  else warn "could not send a test notification to $(envval NOTIFY_URL)"; fi
+fi
+wide=$( (ss -Hlntup 'sport = :53' 2>/dev/null || true) | awk '{print $5}' | (grep -E '^(0\.0\.0\.0|\[::\]|\*):53$' || true) | sort -u | paste -sd, -)
+if [ -n "$wide" ]; then
+  warn "DNS listens on every interface ($wide). Anyone who can reach this machine can use it;"
+  warn "on a host with a public IPv6 address that may include the internet. Re-run with --listen <LAN address>."
+fi
+
 # ---------------------------------------------------------------- summary
-addr=$( (ip route get 1.1.1.1 2>/dev/null || true) | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)
 echo
 echo "Done. Pi-hole $ver is running."
 echo
@@ -462,5 +561,7 @@ else
   echo "  Admin password:               sudo cat $DIR/webpassword"
 fi
 echo "  Files:                        $DIR   (data in $DATA)"
+echo "  Updates:                      a release is installed once it is $(envval MIN_RELEASE_AGE_HOURS | grep . || echo 48) hours old;"
+echo "                                notifications: $(envval NOTIFY_URL | grep . || echo "none (--notify URL)")"
 echo "  Update now:                   sudo $DIR/update.sh"
 echo "  Check a release yourself:     $DIR/verify-release.sh $REPO latest"

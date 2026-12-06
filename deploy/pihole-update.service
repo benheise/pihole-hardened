@@ -3,6 +3,8 @@ Description=Verify and apply the latest pihole-hardened release
 Wants=network-online.target
 After=network-online.target docker.service
 Requires=docker.service
+# A failed run (verification, pre-check, or a rollback) is sent to NOTIFY_URL
+OnFailure=pihole-update-notify.service
 
 [Service]
 Type=oneshot

@@ -136,7 +136,7 @@ WORKDIR /
 COPY --chmod=0755 upstream/src/bash_functions.sh upstream/src/prefix-time.sh upstream/src/start.sh /usr/bin/
 COPY upstream/src/crontab.txt /crontab.txt
 RUN --mount=type=bind,source=scripts/patch-upstream.sh,target=/tmp/patch-upstream.sh \
-    sh /tmp/patch-upstream.sh /crontab.txt /usr/bin/bash_functions.sh
+    sh /tmp/patch-upstream.sh /crontab.txt /usr/bin/bash_functions.sh /etc/logrotate.d/pihole
 # Stand-in for git: /opt/pihole/updatecheck.sh asks git for the local branch,
 # tag and commit of Core and Web. This answers from build-inputs.txt.
 COPY --chmod=0755 scripts/git-shim.sh /usr/bin/git

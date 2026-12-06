@@ -90,8 +90,8 @@ services:
     # starts FTL as the "pihole" user. Docker grants 14 capabilities by default;
     # this keeps the 7 the image needs (each one was tested by removing it):
     #   CHOWN, FOWNER     fix ownership/permissions of /etc/pihole and logs
-    #   DAC_OVERRIDE      root must rename pihole-owned logs during rotation;
-    #                     without it rotation fails silently and logs grow forever
+    #   DAC_OVERRIDE      start.sh (root) reads pihole-owned config and logs;
+    #                     without it the container stops 30 s after start
     #   SETUID, SETGID    drop to the pihole user (capsh, setpriv, su)
     #   SETFCAP           start.sh applies setcap on every start; without it the
     #                     container exits ("Unable to set capabilities")
@@ -113,6 +113,11 @@ services:
       - /tmp:size=64m
     pids_limit: 256
     mem_limit: 512m
+    # The whole network loses DNS if this container is killed. On a host shared
+    # with other containers, give those a positive oom_score_adj (for example
+    # 500) so the kernel picks them first under memory pressure. Lowering this
+    # one instead ("oom_score_adj: -500") also works with rootful Docker, but
+    # the container then fails to start under rootless or nested Docker.
     logging:
       driver: json-file
       options: {max-size: 10m, max-file: "3"}
