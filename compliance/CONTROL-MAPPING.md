@@ -33,7 +33,7 @@ you've drawn it. Many organizations treat it as part of boundary protection
 | PE.L1-b.1.ix | Escort visitors, logs, physical access devices | — | — | Yours |
 | SC.L1-b.1.x | Monitor, control, protect communications at boundaries | DNS-layer filtering with logged queries; blocking verified each release | Lab tests B01–B17, M03 | Network design, firewall |
 | SC.L1-b.1.xi | Separate publicly accessible components | — | — | Network segmentation |
-| SI.L1-b.1.xii | Identify, report and correct flaws in a timely manner | Renovate tracks upstream and base updates; weekly rebuild; release blocked on fixable HIGH/CRITICAL; upstream bugs reported | `vulnerability-report.md`, scan SARIF in code scanning, Renovate PR history, release history | Patch deployment SLA; the Pi's host OS |
+| SI.L1-b.1.xii | Identify, report and correct flaws in a timely manner | Renovate tracks upstream and base updates and a daily check opens an issue when upstream is ahead (`upstream-watch.yml`); Pi-hole and action updates are reviewed before merging; weekly rebuild; release blocked on fixable HIGH/CRITICAL; upstream bugs reported | `vulnerability-report.md`, scan SARIF in code scanning, Renovate PR history, release history | Patch deployment SLA; the Pi's host OS |
 | SI.L1-b.1.xiii | Malicious code protection | Blocks DNS resolution of listed malicious domains; deploys only signed, verified images (the installer and the updater refuse a release that does not verify) | Lab blocking tests; `verify-release.sh` | Endpoint anti-malware (DNS filtering is partial coverage) |
 | SI.L1-b.1.xiv | Update malicious code protection | Blocklists refresh weekly (gravity cron); scanner databases refresh on every run | Lab test M05; workflow logs | Choice of blocklists |
 | SI.L1-b.1.xv | Periodic scans; scan files from external sources | Every build and weekly rebuild is scanned; the image (an external download) is verified before deployment, at installation and at every update | Scan reports per release; `deploy/install.sh`, `deploy/update.sh` | Scanning other systems |
@@ -62,7 +62,7 @@ you've drawn it. Many organizations treat it as part of boundary protection
 | PS.3 Archive and protect each release | GitHub releases with SBOMs, provenance and scan results, immutable when release immutability is enabled (`docs/SETUP.md` step 2); signed checksum manifest |
 | PW.4 Reuse existing, well-secured software | Upstream Pi-hole and Alpine pinned by version/digest; upstream code used unmodified except two patched lines in the startup scripts (`scripts/patch-upstream.sh`); package drift check against upstream; every release records what each upstream tag resolved to, and the next release refuses to publish if a tag's content moved without its name changing (`scripts/check-upstream-drift.sh`) |
 | PW.7 / PW.8 Review and test | Lint gates; smoke test; functional parity lab (official vs. hardened) on amd64 and arm64 before every release; manual security reviews with dynamic scanning and fuzzing recorded in `docs/verification/` (latest 2026-11-20) |
-| RV.1 Identify vulnerabilities on an ongoing basis | Weekly rebuild and scan; SARIF in GitHub code scanning; Renovate |
+| RV.1 Identify vulnerabilities on an ongoing basis | Weekly rebuild and scan; SARIF in GitHub code scanning; Renovate; daily upstream version check |
 | RV.2 Assess, prioritize and remediate | Gate on fixable HIGH/CRITICAL; reviewed OpenVEX statements for exceptions |
 | RV.3 Analyze root causes | Defects traced to upstream are reported upstream |
 

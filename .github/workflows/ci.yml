@@ -1,8 +1,9 @@
 name: ci
 
-# Required status checks for main. Renovate's automerge depends on these, so
-# an upstream bump only merges if the image builds, every runtime path works
-# under production hardening, and nothing HIGH/CRITICAL and fixable remains.
+# Required status checks for main: a change (a reviewed Pi-hole or action bump,
+# or Renovate's automerged Alpine refresh) only merges if the image builds,
+# every runtime path works under production hardening, and nothing
+# HIGH/CRITICAL and fixable remains.
 on:
   pull_request:
     branches: [main]

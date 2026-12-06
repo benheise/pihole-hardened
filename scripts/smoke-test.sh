@@ -55,7 +55,17 @@ echo "ok   FTL runs as pihole with no capabilities"
 sid=$(docker exec "$N" curl -sk -X POST https://127.0.0.1/api/auth -d '{"password":"smoke-test"}' | jq -r '.session | select(.valid) | .sid')
 [ -n "$sid" ] || fail "API login with the secret-file password failed"
 docker inspect -f '{{json .Config.Env}}' "$N" | grep -q 'smoke-test' && fail "password visible in the container environment"
-echo "ok   API login (password from secret file, not in the environment)"
+# Nor in any process inside it: upstream exports it to FTL and crond, and so
+# to every cron job (scripts/patch-upstream.sh, change 5). Each environment is
+# read as its owner (root lacks the ptrace right to read FTL's).
+for proc in pihole-FTL:pihole crond:root; do
+  name=${proc%%:*}; user=${proc##*:}
+  pid=$(docker exec "$N" pidof "$name") || fail "$name is not running"
+  envs=$(docker exec -u "$user" "$N" cat "/proc/$pid/environ" | tr '\0' '\n') || fail "cannot read the environment of $name"
+  [ -n "$envs" ] || fail "empty environment read for $name"
+  if grep -q '^FTLCONF_webserver_api_password=' <<<"$envs"; then fail "the password is in the environment of $name"; fi
+done
+echo "ok   API login (password from secret file, in no process environment)"
 
 # The admin-to-code-execution guard is upstream's: the API refuses to change
 # the settings that would let a logged-in admin (or a stolen session) run
@@ -93,10 +103,16 @@ echo "ok   gravity update"
 out=$(docker exec "$N" pihole flush once quiet 2>&1 || true)
 if grep -q 'Permission denied' <<<"$out"; then fail "log rotation denied: $out"; fi
 [ "$(docker exec "$N" sh -c 'ls /var/log/pihole/*.1 2>/dev/null | wc -l')" -gt 0 ] || fail "logs were not rotated"
-echo "ok   log rotation"
+docker exec "$N" grep -Eq '^[[:space:]]*su pihole pihole$' /etc/logrotate.d/pihole || fail "logrotate does not rotate as the pihole user"
+[ -z "$(docker exec "$N" find /var/log/pihole ! -user pihole)" ] || fail "root-owned files in /var/log/pihole after rotation"
+echo "ok   log rotation (as pihole)"
 
-docker exec "$N" sh -c 'PATH="$PATH:/usr/sbin:/usr/local/bin/" pihole updatechecker >/dev/null 2>&1' \
+# Every cron job except logrotate (which switches to pihole itself) drops to pihole
+others=$(docker exec "$N" sh -c 'crontab -l | grep -v "^#" | grep . | grep -v logrotate | grep -vc setpriv' || true)
+[ "$others" = 0 ] || fail "$others root cron job(s) do not drop to the pihole user"
+docker exec "$N" sh -c 'rm -f /etc/pihole/versions; crontab -l | grep updatechecker | sed -E "s/^([^ ]+ +){5}//" | sh >/dev/null 2>&1' \
   || fail "update checker failed"
+[ "$(docker exec "$N" stat -c %U /etc/pihole/versions)" = pihole ] || fail "the update checker did not run as pihole"
 versions=$(docker exec "$N" cat /etc/pihole/versions)
 for k in CORE_VERSION WEB_VERSION FTL_VERSION DOCKER_VERSION; do
   v=$(sed -n "s/^$k=//p" <<<"$versions")

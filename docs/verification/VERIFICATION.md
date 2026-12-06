@@ -4,10 +4,11 @@ This is a dated log. Each section records what was tested on its date and is
 not rewritten afterwards, so earlier sections describe earlier versions. Where
 a later section supersedes an earlier statement, the earlier one says so.
 
-**Current state (2026-11-21):** pins are docker-pi-hole 2026.11.0, FTL v6.9,
-Core v6.6, Web v6.6.1 on Alpine 3.24.3. The smoke test has 13 checks. `sudo`
-is no longer in the image. One release has been published from GitHub,
-`2026.10.1-h1`, from an earlier commit; see the last section.
+**Current state (2026-12-06):** pins are docker-pi-hole 2026.11.0, FTL v6.9,
+Core v6.6, Web v6.6.1 on Alpine 3.24.3. The smoke test has 13 checks. Five
+releases have been published from GitHub, the latest `2026.11.0-h5`. The last
+section records the changes from the 2026-12-06 design review, which ship with
+the next release.
 
 ## Initial verification (2026-11-08)
 
@@ -314,3 +315,73 @@ the cosign and Docker installation steps; the NetworkManager and
 systemd-resolved fixes; the registry login for a private package; the
 systemd timer; ARM. `scripts/verify-release.sh` now names a missing or outdated
 `cosign` and prints cosign's own error instead of "SHA256SUMS signature".
+
+## Design review changes (2026-12-06)
+
+An adversarial review of the design (supply chain, update path, deployment)
+found that the container itself held up and that the weak points were around
+it. These changes address the first part of its plan. Tested on amd64 with
+Docker 29.9 and Compose 5.7, on an image built from this tree
+(`pihole-hardened:rt`) and the published `2026.11.0-h5`.
+
+**Image (`scripts/patch-upstream.sh`, three more changes)**
+
+| Change | Test | Result |
+|---|---|---|
+| The password from the secret file is stored as a hash, not exported to FTL and crond | Smoke test reads `/proc/<pid>/environ` of FTL (as `pihole`) and crond (as root) | Patched image: absent. `2026.11.0-h5`: the smoke test **fails** ("the password is in the environment of pihole-FTL") |
+| | Existing data from `-h5`, then the patched image | Login with the same password works; log shows "Password already set in config file" |
+| | Password changed in the running container, then a restart | The secret file's password is valid again; the changed one is not |
+| The daily update checker runs as `pihole` | Smoke test: every root cron job except logrotate goes through `setpriv`; the checker run as crond runs it writes `/etc/pihole/versions` as `pihole` | Pass |
+| Log rotation switches to `pihole` (`su pihole pihole`) | Smoke test: the line is present; after rotation nothing in `/var/log/pihole` belongs to root | Pass |
+| | DAC_OVERRIDE dropped as well, to see whether rotation was its only use | Container stops after 30 s (`start.sh` cannot read `FTL.log`), so it stays; the compose comment now gives that reason |
+| All three | `scripts/smoke-test.sh pihole-hardened:rt` | **PASS**, 13 checks |
+| All three | Functional parity lab against `pihole/pihole:2026.11.0` | **PASS**: core 40/40, 40/40 identical to the official image, posture 7/7, variants 9/9 (14 min) |
+
+**Updates on the Pi (`deploy/update.sh`)**, tested with a local registry
+holding the old release, a new one and a deliberately broken one (the new one
+with an unreachable upstream baked in: healthy, but nothing external
+resolves), and a stub standing in for `verify-release.sh`:
+
+| Case | Result |
+|---|---|
+| Latest release is what runs | "up to date", exit 0 |
+| New release built minutes ago | Not installed: "0 h old; it will be installed once it is 48 h old" |
+| Older release offered as latest | Refused, exit 1 |
+| New release, 3 days old | Teleporter backup saved, switched, "healthy; external names resolve and the API answers"; notification received |
+| Broken release | Healthy, but none of the check names resolves: rolled back in 228 s, previous release healthy, `SKIP_DIGEST` recorded, exit 1 |
+| The broken release is still latest the next night | Not tried again, exit 0 |
+| Running Pi-hole cannot resolve (upstream down) when a release is due | Not updated: "a network or upstream DNS problem, not a release problem", exit 1 |
+| `HEALTHCHECK_URL` | Pinged after a successful run, `/fail` after a failed one |
+| `--notify-failure` (the `OnFailure=` unit) | Message posted to `NOTIFY_URL` |
+
+`scripts/verify-release.sh` now also prints the signed build time, which the
+soak time is measured from.
+
+**Installer (`deploy/install.sh`)**, with a stand-in for `cosign` as before:
+
+| Case | Result |
+|---|---|
+| Fresh, `--listen <host address> --soak-hours 24 --notify <url>` | Ports published on that address only (`docker port`), settings in `.env`, test notification received |
+| Run again with no options | Settings kept; `update.sh` (soak bypassed for a deliberate run) "up to date"; ports unchanged |
+| Run again with `--listen all` | Listen file and `COMPOSE_FILE` removed; ports on `0.0.0.0`; the installer warns that DNS listens on every interface |
+| Existing official container with data and password elsewhere, `--listen` | Replaced; custom DNS record and old password still valid; ports on the given address |
+
+**Pipeline**
+
+| Change | Test | Result |
+|---|---|---|
+| `renovate.json`: Pi-hole and action updates no longer automerge; minimum ages 3 and 7 days; actions grouped weekly | `renovate-config-validator --strict` (Renovate 41) | Valid |
+| `scripts/check-upstream-versions.sh` | Real pins; a pin set one FTL release back; a pin file with shell metacharacters | Pi-hole pins current; Trivy (0.69.3 vs v0.77.0) and ORAS (1.3.6 vs v1.4.0) newer; FTL flagged when behind; the bad file refused (exit 2) |
+| `upstream-watch.yml` | The job's script with a stand-in for `gh` | Opens the issue; edits it and comments when the list changes; closes it when everything is current |
+| Workflows | actionlint, zizmor (pedantic, offline) | Clean |
+
+Changed from the plan: `oom_score_adj: -500` is not in the compose files. A
+negative value made the container fail to start here ("failed to update
+/proc/self/oom_score_adj: Permission denied"), as it does under rootless or
+nested Docker. The compose files now explain how to protect Pi-hole by giving
+the other containers on the host a positive value instead.
+
+Not tested: the systemd timer drop-in from `--update-time` and the
+`OnFailure=` hook under real systemd (`systemd-analyze verify` passes on the
+units); real signature verification (Sigstore is unreachable from the test
+host); ARM; Renovate itself, which is still not installed on the repository.

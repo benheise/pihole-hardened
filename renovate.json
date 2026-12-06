@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:best-practices"],
-  "description": "Keeps upstream Pi-hole versions, the Alpine base digest, GitHub Actions SHAs, Trivy and ORAS current. Merges happen only after the required ci checks pass; release.yml then builds and publishes.",
+  "description": "Keeps upstream Pi-hole versions, the Alpine base digest, GitHub Actions SHAs, Trivy and ORAS current. A merge produces a release signed with this project's identity that the Pis install on their own, so Pi-hole and GitHub Actions updates wait for a person: automerging them would carry an upstream or action compromise to the Pis with nobody looking (red-team review 2026-12-06, H2). Only Alpine patch and digest updates merge automatically, after the required ci checks pass.",
   "platformAutomerge": true,
   "minimumReleaseAge": "3 days",
   "labels": ["dependencies"],
@@ -26,11 +26,11 @@
   ],
   "packageRules": [
     {
-      "description": "Pi-hole releases: one grouped PR, merged once CI passes",
+      "description": "Pi-hole releases: one grouped PR, reviewed by a person (read the release notes, security fixes first), then merged. About one a month.",
       "matchDepNames": ["pi-hole/docker-pi-hole", "pi-hole/FTL", "pi-hole/pi-hole", "pi-hole/web"],
       "groupName": "Pi-hole upstream",
-      "minimumReleaseAge": "1 day",
-      "automerge": true
+      "minimumReleaseAge": "3 days",
+      "automerge": false
     },
     {
       "description": "Alpine base: patch releases and digest refreshes merge automatically",
@@ -39,10 +39,12 @@
       "automerge": true
     },
     {
-      "description": "GitHub Actions: non-major updates merge automatically",
+      "description": "GitHub Actions: one grouped PR a week, reviewed by a person. A SHA pin protects only if a changed SHA gets looked at; an automerged digest update would run a moved tag's new code in the jobs that sign releases.",
       "matchManagers": ["github-actions"],
-      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
-      "automerge": true
+      "groupName": "GitHub Actions",
+      "schedule": ["before 6am on monday"],
+      "minimumReleaseAge": "7 days",
+      "automerge": false
     },
     {
       "description": "Trivy: tags were hijacked in March 2026 (0.69.4 malicious). Long cooldown and human review.",

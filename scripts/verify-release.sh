@@ -14,9 +14,11 @@
 #                    same in every registry and the signatures travel with it.
 # needs: cosign 3.x (the release signs with cosign 3's bundle format), curl,
 #        jq, sha256sum; optional: gh
-# Progress goes to stderr. stdout gets two lines: "version <release>" and,
-# last, the verified image@digest, so scripts can deploy exactly what was
-# checked and refuse to move backwards (deploy/update.sh does both).
+# Progress goes to stderr. stdout gets three lines: "version <release>",
+# "built <UTC time from the signed manifest>" and, last, the verified
+# image@digest, so scripts can deploy exactly what was checked, refuse to move
+# backwards, and wait until a release is old enough (deploy/update.sh does all
+# three).
 set -euo pipefail
 REPO=${1:?usage: verify-release.sh <owner/repo> [version|latest]}
 V=${2:-latest}
@@ -59,7 +61,9 @@ if [ -n "${IMAGE_REPO:-}" ] && [ "$IMAGE_REPO" != "$IMG" ]; then
 fi
 DIGEST=$(jq -r .index_digest image-digests.json)
 REL=$(jq -r .version image-digests.json)
-[[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ && "$REL" =~ ^[A-Za-z0-9._-]+$ ]] || fail "image-digests.json has unexpected values"
+BUILT=$(jq -r .built image-digests.json)
+[[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ && "$REL" =~ ^[A-Za-z0-9._-]+$ &&
+   "$BUILT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || fail "image-digests.json has unexpected values"
 if [ "$V" != latest ] && [ "$REL" != "$V" ]; then fail "asked for $V but the signed manifest describes $REL"; fi
 log "ok  release $REL -> $IMG@$DIGEST"
 
@@ -86,4 +90,5 @@ else
 fi
 
 echo "version $REL"
+echo "built $BUILT"
 echo "$IMG@$DIGEST"

@@ -30,7 +30,8 @@ R="$OWNER/pihole-hardened"
 # GITHUB_TOKEN read-only by default; workflows request what they need per job
 gh api -X PUT "repos/$R/actions/permissions/workflow" \
   -f default_workflow_permissions=read -F can_approve_pull_request_reviews=false
-# Renovate merges its own PRs once checks pass
+# Auto-merge lets a PR merge itself once the checks pass: Renovate uses it for
+# Alpine refreshes, and you can use it after approving a Pi-hole bump
 gh repo edit "$R" --enable-auto-merge --delete-branch-on-merge
 # Private vulnerability reporting (SECURITY.md points here)
 gh api -X PUT "repos/$R/private-vulnerability-reporting"
@@ -151,23 +152,36 @@ handles that otherwise stop a first deployment:
 - An existing Pi-hole container, including a Portainer stack: it is replaced
   and its data and password are kept.
 
+Add `--listen <the Pi's LAN address>` once the Pi has a fixed address, and
+`--notify https://ntfy.sh/<topic>` to hear about updates and failures. With
+two Pis, install on both with different `--soak-hours` (README, *Two
+Pi-holes*).
+
 From then on, the pipeline runs without you:
 
 - Renovate opens PRs for upstream releases, base image digests and action
-  updates. Pi-hole releases, Alpine patch releases and digest refreshes, and
-  non-major action updates merge automatically once CI passes. Trivy and ORAS
-  updates, a new Alpine minor version and major action updates wait for your
-  review.
+  updates. Alpine patch releases and digest refreshes merge automatically once
+  CI passes. Everything else waits for your review: Pi-hole releases (about
+  monthly), GitHub Actions (one grouped PR a week), Trivy, ORAS and a new
+  Alpine minor version. The README explains why (*How the pipeline works*).
+- `upstream-watch.yml` checks daily whether Pi-hole, Trivy or ORAS has a
+  newer release than the pins and keeps an issue titled "Upstream update
+  available" open until the pins catch up. It is the safety net for a
+  Renovate that stopped running, or was never installed.
 - Every merge that changes the pins, the Dockerfile, scripts, lab, VEX or
   workflows, and every Monday, the release workflow builds, scans, lab-tests
   and publishes. A change to documentation or `deploy/` alone does not start
   a release.
-- The Pi's timer verifies and installs the newest release every night,
-  rolling back if it isn't healthy. `sudo /opt/pihole/update.sh` does the
+- The Pi's timer verifies the newest release every night and installs it
+  once it is 48 hours old, after checking that the running Pi-hole works.
+  After the switch it requires external names to resolve and the API to
+  answer, and rolls back and skips that release if they don't. `sudo /opt/pihole/update.sh` does the
   same on demand. Machine-specific settings go in
   `/opt/pihole/docker-compose.override.yml`, which updates leave alone.
 
-Your remaining manual jobs: review Trivy and ORAS updates (Renovate bumps the
+Your remaining manual jobs: review and merge Pi-hole and action updates (read
+the Pi-hole release notes first; the "Upstream update available" issue lists
+what is pending); review Trivy and ORAS updates (Renovate bumps the
 version; you verify and update the two tarball hashes in `upstream.env`, for
 Trivy ideally against a second channel such as the
 `ghcr.io/aquasecurity/trivy` image); review VEX pull requests; when a
@@ -259,7 +273,7 @@ one daily pull by digest is far below the limit.
 Two things to know:
 
 - GitHub pauses scheduled workflows in a public repository after 60 days
-  without repository activity. Renovate's merges normally count; if upstream
-  is quiet for two months, GitHub emails you and one click re-enables it.
+  without repository activity. Merges count; if nothing merges for two
+  months, GitHub emails you and one click re-enables them.
 - ORAS (the tool that copies the image) is pinned by hash in `upstream.env`
   like Trivy, so its updates wait for your review too.

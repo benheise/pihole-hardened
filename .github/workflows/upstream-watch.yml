@@ -1,0 +1,63 @@
+name: upstream-watch
+
+# Daily check that the pins in upstream.env are still the newest upstream
+# releases. While something is newer, one issue stays open (and gets a comment
+# when the list changes), so a Pi-hole security release can't sit unnoticed.
+# The bump itself is a reviewed pull request: by Renovate when it is installed,
+# by hand otherwise. This workflow never changes the repository.
+on:
+  schedule:
+    - cron: "41 5 * * *" # daily 05:41 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read # checkout
+      issues: write # open, update or close the "Upstream update available" issue
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare pins with upstream and keep the issue current
+        run: |
+          set -uo pipefail
+          title="Upstream update available"
+          out=$(bash scripts/check-upstream-versions.sh); rc=$?
+          echo "$out"
+          [ "$rc" -le 1 ] || exit "$rc"
+          n=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ "$rc" -eq 0 ]; then
+            if [ -n "$n" ]; then gh issue close "$n" --comment "All pins match the newest upstream releases again ($RUN_URL)."; fi
+            exit 0
+          fi
+          table=$(awk 'BEGIN { print "| Pin | Pinned | Newest | Repository |"; print "|---|---|---|---|" }
+                       $5 == "NEWER" { printf "| `%s` | %s | %s | [%s](https://github.com/%s/releases) |\n", $1, $2, $3, $4, $4 }' <<<"$out")
+          body="Newer upstream releases than the pins in \`upstream.env\`:
+
+          $table
+
+          Pi-hole bumps are reviewed, not merged automatically: read the release notes (security fixes first), then merge Renovate's pull request or change \`upstream.env\` in one. Trivy and ORAS bumps also need the two tarball hashes in \`upstream.env\` (see the comments there).
+
+          Checked by $RUN_URL"
+          if [ -z "$n" ]; then
+            gh issue create --title "$title" --body "$body"
+          elif [ "$(gh issue view "$n" --json body --jq .body | grep '^|')" != "$(grep '^|' <<<"$body")" ]; then
+            gh issue edit "$n" --body "$body"
+            gh issue comment "$n" --body "The list changed: $RUN_URL"
+          fi

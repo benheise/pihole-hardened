@@ -11,8 +11,8 @@ It stays close to upstream on purpose. It starts from the same Alpine base image
 | Build inputs | Latest FTL, Core, Web and PADD fetched at build time | Exact versions pinned in `upstream.env`; FTL binary checked against its published checksum; every release records what each tag resolved to, and the next release refuses to ship if a tag moved |
 | Contents | Includes git, binutils, wget, unzip, bash-completion, PADD and apk; repository metadata in the web root | Those tools and the package manager removed (a small stand-in answers the version queries Pi-hole makes to git; `ADDITIONAL_PACKAGES` is not supported); base packages upgraded at build; `tini` added as PID 1; `.github`, `.devcontainer`, `package-lock.json` and other repository files removed from the web root (FTL serves them before login) |
 | setuid/setgid binaries | 7 | 0 |
-| Root-run jobs | Root's shell opens files in directories owned by the unprivileged `pihole` user (weekly gravity job, list file at start) | `scripts/patch-upstream.sh` changes those two lines at build: the job runs as `pihole` and the file is created with `noclobber`; the smoke test plants symlinks and fails if root writes through them |
-| Runtime privileges (as deployed) | Docker's 14 default capabilities; NTP server on 123/udp; admin password usually in the environment | 7 capabilities, `no-new-privileges`; FTL runs as a dedicated UID with no effective capabilities; NTP off; admin password from a Docker secret; login sessions not kept on disk |
+| Root-run jobs | Root's shell opens files in directories owned by the unprivileged `pihole` user (weekly gravity job, list file at start); the daily update checker and log rotation run as root | `scripts/patch-upstream.sh` changes them at build: the gravity job and the update checker run as `pihole`, log rotation switches to `pihole`, and the list file is created with `noclobber`; the smoke test plants symlinks and fails if root writes through them |
+| Runtime privileges (as deployed) | Docker's 14 default capabilities; NTP server on 123/udp; admin password usually in the environment | 7 capabilities, `no-new-privileges`; FTL runs as a dedicated UID with no effective capabilities; NTP off; admin password from a Docker secret, stored as a hash (upstream keeps it in cleartext in the environment of FTL and every cron job); login sessions not kept on disk |
 | Delivery | Tags on Docker Hub and GHCR | Signed index on GHCR and, optionally, the identical index on Docker Hub with its signatures and attestations; deployed by digest after verification |
 
 The *Runtime privileges* row describes the image run with `deploy/docker-compose.yml`. The image does not enforce those settings by itself: run it with Docker's defaults and it has upstream's runtime privileges.
@@ -54,12 +54,23 @@ The one-line form downloads the whole script before running any of it, and runs 
 - installs what is missing: `curl`, `jq`, `openssl`, `iproute2`, Docker with the compose plugin, and `cosign` 3.x (checked against its published checksums);
 - puts the compose file, `update.sh` and `verify-release.sh` in `/opt/pihole`, generates the admin password file, and writes the machine's time zone to `docker-compose.override.yml`;
 - checks that the image can be pulled, and offers a registry login if the GHCR package is still private (`docs/SETUP.md` step 5);
+- asks whether DNS should be published only on the machine's LAN address (recommended once the address is fixed) or on every interface;
 - verifies the signed release, pulls it, starts Pi-hole and waits until it is healthy;
-- installs the nightly update timer.
+- installs the nightly update timer and, with `--notify`, failure notifications.
 
 If a container named `pihole` already runs on the machine (a Portainer stack, or the official image), the installer replaces it and takes over its data folder and password. The old container is removed only after the new one is healthy, and is put back if it is not. Run with `--yes` to accept every default without questions; `--help` lists the options. Running it again is safe: it keeps the password, the data and the override file.
 
 Afterwards `sudo /opt/pihole/update.sh` updates by hand, and local changes (ports, DHCP, extra settings) belong in `/opt/pihole/docker-compose.override.yml`, which updates never overwrite.
+
+Options worth setting (`--help` lists all of them):
+
+| Option | What it does |
+|---|---|
+| `--listen 192.168.1.3` | Publish DNS on that address only. Docker otherwise publishes port 53 on every interface, IPv6 included, ahead of ufw's rules, and Pi-hole answers whoever reaches it. Needs a fixed address or a DHCP reservation. |
+| `--notify https://ntfy.sh/<topic>` | A message after every update and every failed update. Any URL that accepts a plain-text POST works (ntfy, Gotify with its token in the URL). |
+| `--healthcheck https://hc-ping.com/<uuid>` | A dead-man's switch: pinged after each run, so you also hear about it when updates stop running at all. |
+| `--soak-hours 48` | Install a release only once it is this old (default 48). |
+| `--update-time 04:30` | When the nightly check runs. |
 
 <details>
 <summary>Manual setup, if you prefer to do each step yourself</summary>
@@ -80,7 +91,17 @@ To update automatically, install `deploy/pihole-update.service` and `deploy/piho
 
 **Quick start from Docker Hub.** [deploy/docker-compose.dockerhub.yml](deploy/docker-compose.dockerhub.yml) is self-contained and carries the same hardening: copy that one file to the host as `docker-compose.yml`, write the `webpassword` file as above, and run `docker compose up -d`. It pulls `docker.io/benheise/pihole-hardened:latest`, which trusts the tag and updates only when you run `docker compose pull`. The installer and `update.sh` verify signatures and pin the digest. They pull from GHCR by default; to pull the Docker Hub copy with the same verification, set `IMAGE_REPO=docker.io/benheise/pihole-hardened` for `update.sh` (in `pihole-update.service` for the timer).
 
-The update timer runs `update.sh` every night at about 04:30. Each run verifies the newest release and switches to its digest. If the new container isn't healthy within five minutes, it rolls back. It refuses to move to an older release than the one running (`ALLOW_DOWNGRADE=1` overrides), since a re-published old release would still carry valid signatures. DNS is briefly unavailable during a switch, so the timer runs at 04:30.
+**How updates behave.** The timer runs `update.sh` every night at about 04:30. Each run verifies the newest release (signature, checksums, attestations) and:
+
+- installs it only once it is `MIN_RELEASE_AGE_HOURS` old (48 by default; `sudo MIN_RELEASE_AGE_HOURS=0 /opt/pihole/update.sh` installs an urgent fix at once). The delay is the time you have to notice an unexpected release, from a compromised account or upstream, before it reaches the Pi;
+- refuses to move to an older release than the one running (`ALLOW_DOWNGRADE=1` overrides), since a re-published old release would still carry valid signatures;
+- skips the update when the running Pi-hole can't resolve external names either, so an outage upstream isn't blamed on a release;
+- saves a Teleporter backup of the settings to `/opt/pihole/backups` (the newest five are kept);
+- after the switch, requires the container to be healthy, to resolve external names and to answer its API within a few minutes. The image's own health check only resolves `pi.hole`, which Pi-hole answers by itself even when nothing else resolves. If any check fails, the previous release comes back and the failed one is recorded as `SKIP_DIGEST` in `.env`, so it isn't retried every night.
+
+DNS is unavailable for a few seconds during a switch, and for a few minutes if a release fails its checks.
+
+**Two Pi-holes.** With two machines, the network keeps DNS through every update and through a failed release. Install on both and have the router hand out both addresses. Give them different soak times so one is the canary, for example `--soak-hours 24` on the first and `--soak-hours 72` on the second. A release that fails on the first one is reported (with `--notify`) two days before the second would install it.
 
 DHCP needs extra capabilities and host networking; see the comments at the end of `deploy/docker-compose.yml`.
 
@@ -99,9 +120,9 @@ This checks the signed checksum manifest, the image signature, and the SBOM, vul
 ## How the pipeline works
 
 ```
-Renovate PR (upstream bump, base digest, action SHA)
+Renovate PR (upstream bump, base digest, action SHA) ─ or ─ upstream-watch issue (daily)
   └─ ci.yml: lint, package drift check, build + smoke test on amd64 and arm64, vulnerability gate
-       └─ auto-merge to main
+       └─ merge to main: reviewed by a person (Alpine refreshes merge automatically)
             └─ release.yml (also weekly, to pick up Alpine fixes)
                  ├─ build.yml (reusable): amd64, arm64 native; armv7 emulated
                  │    └─ one index → SLSA provenance + keyless signature
@@ -115,7 +136,14 @@ Renovate PR (upstream bump, base digest, action SHA)
 
 The release workflow runs on every change to `main` that touches the image, pins, scripts, lab or workflows, and every Monday. Changes to documentation or `deploy/` alone do not start a release.
 
-Three things are deliberately left to a person, each through a reviewed pull request: adding a VEX statement to accept a vulnerability that doesn't apply; updating the pinned Trivy and ORAS download hashes when Renovate proposes a new version; and updating `vex/EMBEDDED-TRIAGE.md` when a release reports a CVE in an embedded library that isn't triaged yet.
+Some things are deliberately left to a person, each through a reviewed pull request:
+
+- **Merging Pi-hole and GitHub Actions updates.** A merge produces a release signed with this repository's identity, and the Pis install it on their own. The signature proves the image was built by this pipeline from `main`, not that anyone looked at what went in. Automerging these would carry a compromised upstream release or a moved action tag to every Pi with nobody looking. Pi-hole releases come about monthly; action updates arrive as one grouped pull request a week.
+- **Adding a VEX statement** to accept a vulnerability that doesn't apply.
+- **Updating the pinned Trivy and ORAS download hashes** when a new version is proposed.
+- **Updating `vex/EMBEDDED-TRIAGE.md`** when a release reports a CVE in an embedded library that isn't triaged yet.
+
+`upstream-watch.yml` checks every day whether Pi-hole, Trivy or ORAS has a release newer than the pins and keeps one issue open while that is so. It works without Renovate.
 
 ## What each release contains
 
@@ -141,8 +169,8 @@ These are evidence for an assessment, not a compliance determination. This syste
 ```
 Dockerfile             hardened image (multi-stage, pinned inputs)
 upstream.env           upstream versions and tool pins (Renovate-managed)
-.github/workflows/     ci, build (reusable), release, scorecard
-scripts/               scanning, SBOM completion, smoke test, package and tag drift, bundle, Docker Hub copy, verification
+.github/workflows/     ci, build (reusable), release, upstream-watch, scorecard
+scripts/               scanning, SBOM completion, smoke test, package and tag drift, upstream version check, bundle, Docker Hub copy, verification
 lab/                   functional parity lab (lab/LAB-PLAN.md); security test scripts (lab/security/)
 deploy/                installer, compose files (GHCR by digest, Docker Hub by tag), update script, systemd units
 compliance/            control mapping

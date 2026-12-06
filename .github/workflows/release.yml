@@ -1,7 +1,8 @@
 name: release
 
-# Hands-free release: Renovate merges an upstream bump (after ci.yml passes),
-# or the weekly schedule rebuilds to pick up Alpine security fixes. Every run
+# Release: a merged upstream bump (Pi-hole and action bumps are reviewed, see
+# renovate.json; upstream-watch.yml flags new upstream releases), or the
+# weekly schedule rebuilds to pick up Alpine security fixes. Every run
 # builds, signs, scans, lab-tests and only then publishes: tags on GHCR, the
 # same signed image on Docker Hub (when the DOCKERHUB_IMAGE variable is set,
 # see docs/SETUP.md), and a release with its compliance bundle. A failure
