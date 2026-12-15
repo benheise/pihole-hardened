@@ -2,17 +2,17 @@
 
 A hardened rebuild of the official [Pi-hole Docker image](https://github.com/pi-hole/docker-pi-hole) for Raspberry Pi (arm64, armv7) and amd64. GitHub Actions builds, tests, signs and publishes it with no manual steps, and each release ships with a compliance bundle: SBOMs, vulnerability reports, VEX, SLSA provenance and lab test results.
 
-It stays close to upstream on purpose. It starts from the same Alpine base image, with its packages upgraded at build time, and uses unmodified FTL, Core and Web releases. Upstream's startup scripts are used with two lines patched (see *Root-run jobs* below); nothing else in Pi-hole's code is changed. The hardening comes from what's removed, how the container runs, and how the image is delivered.
+It stays close to upstream on purpose. It starts from the same Alpine base image, with its packages upgraded at build time, and uses unmodified FTL, Core and Web releases. Upstream's startup scripts are used with five small changes made at build (`scripts/patch-upstream.sh`; see *Root-run jobs* and *Runtime privileges* below); nothing else in Pi-hole's code is changed. The hardening comes from what's removed, how the container runs, and how the image is delivered.
 
 ## What's different from the official image
 
 | | Official `pihole/pihole` | This image |
 |---|---|---|
-| Build inputs | Latest FTL, Core, Web and PADD fetched at build time | Exact versions pinned in `upstream.env`; FTL binary checked against its published checksum; every release records what each tag resolved to, and the next release refuses to ship if a tag moved |
+| Build inputs | Latest FTL, Core, Web and PADD fetched at build time | Exact versions pinned in `upstream.env`; FTL binary checked against its published checksum and, before each release, against the copy inside the official image; every release records what each tag resolved to, and the next release refuses to ship if a tag moved |
 | Contents | Includes git, binutils, wget, unzip, bash-completion, PADD and apk; repository metadata in the web root | Those tools and the package manager removed (a small stand-in answers the version queries Pi-hole makes to git; `ADDITIONAL_PACKAGES` is not supported); base packages upgraded at build; `tini` added as PID 1; `.github`, `.devcontainer`, `package-lock.json` and other repository files removed from the web root (FTL serves them before login) |
 | setuid/setgid binaries | 7 | 0 |
 | Root-run jobs | Root's shell opens files in directories owned by the unprivileged `pihole` user (weekly gravity job, list file at start); the daily update checker and log rotation run as root | `scripts/patch-upstream.sh` changes them at build: the gravity job and the update checker run as `pihole`, log rotation switches to `pihole`, and the list file is created with `noclobber`; the smoke test plants symlinks and fails if root writes through them |
-| Runtime privileges (as deployed) | Docker's 14 default capabilities; NTP server on 123/udp; admin password usually in the environment | 7 capabilities, `no-new-privileges`; FTL runs as a dedicated UID with no effective capabilities; NTP off; admin password from a Docker secret, stored as a hash (upstream keeps it in cleartext in the environment of FTL and every cron job); login sessions not kept on disk |
+| Runtime privileges (as deployed) | Docker's 14 default capabilities; NTP server on 123/udp; admin password usually in the environment | 7 capabilities, `no-new-privileges`; FTL runs as a dedicated UID with no effective capabilities; NTP off; admin password from a Docker secret, stored as a hash without ever appearing in a process environment or on a command line (upstream keeps it in cleartext in the environment of FTL and every cron job); login sessions not kept on disk |
 | Delivery | Tags on Docker Hub and GHCR | Signed index on GHCR and, optionally, the identical index on Docker Hub with its signatures and attestations; deployed by digest after verification |
 
 The *Runtime privileges* row describes the image run with `deploy/docker-compose.yml`. The image does not enforce those settings by itself: run it with Docker's defaults and it has upstream's runtime privileges.
@@ -26,20 +26,25 @@ Measured on 2026-11-19 against upstream 2026.11.0 (amd64; vulnerability counts c
 | Image size (uncompressed, amd64) | 147 MB | 118 MB |
 | Functional tests (lab, 40 checks) | 40/40 | 40/40, identical results |
 
-Full test record: [docs/verification/VERIFICATION.md](docs/verification/VERIFICATION.md). Security reviews: [2026-11-08](docs/verification/SECURITY-REVIEW-2026-11-08.md) (this repository's own code and configuration), [2026-11-19](docs/verification/SECURITY-REVIEW-2026-11-19.md) (re-validation of the upstream findings and a second pass) and [2026-11-20](docs/verification/SECURITY-REVIEW-2026-11-20.md) (web interface after login, DNS/DHCP/NTP under attack, fuzzing, embedded libraries, dynamic scanners).
+Full test record: [docs/verification/VERIFICATION.md](docs/verification/VERIFICATION.md). Security review of this repository's own code and configuration: [2026-11-08](docs/verification/SECURITY-REVIEW-2026-11-08.md). Two later reviews (2026-11-19: re-validation of the upstream findings and a second pass; 2026-11-20: web interface after login, DNS/DHCP/NTP under attack, fuzzing, embedded libraries, dynamic scanners) contain findings in Pi-hole itself that were reported to the Pi-hole project privately. They will be published here once upstream has released fixes; until then VERIFICATION.md summarizes what they tested and what changed in this image.
 
 ## Deploy on a Raspberry Pi
 
 One command sets everything up:
 
 ```sh
-sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/benheise/pihole-hardened/main/deploy/install.sh)"
+sudo bash -c "$(curl -fsSL https://github.com/benheise/pihole-hardened/releases/latest/download/install.sh)"
 ```
 
-That runs a script from the internet as root. To read it first, do the same in two steps:
+That runs a script from the internet as root. It is the installer of the latest release, not whatever is on `main`: a release cannot be changed after it is published, and its installer is listed in the release's signed checksum file. To read it first, and to check that signature yourself (needs `cosign`), do the same in steps:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/benheise/pihole-hardened/main/deploy/install.sh
+base=https://github.com/benheise/pihole-hardened/releases/latest/download
+curl -fsSLO $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sigstore.json
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity https://github.com/benheise/pihole-hardened/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS    # install.sh: OK
 less install.sh
 sudo bash install.sh
 ```
@@ -51,8 +56,8 @@ The one-line form downloads the whole script before running any of it, and runs 
 `deploy/install.sh` asks before each change it makes outside `/opt/pihole`. It:
 
 - checks the machine's own DNS and port 53, and offers to fix a machine that uses itself as its DNS server or has systemd-resolved's stub listener on the port;
-- installs what is missing: `curl`, `jq`, `openssl`, `iproute2`, Docker with the compose plugin, and `cosign` 3.x (checked against its published checksums);
-- puts the compose file, `update.sh` and `verify-release.sh` in `/opt/pihole`, generates the admin password file, and writes the machine's time zone to `docker-compose.override.yml`;
+- installs what is missing: `curl`, `jq`, `openssl`, `iproute2`, Docker with the compose plugin, and `cosign` (a pinned version, checked against hashes written into the installer);
+- puts the compose file, `update.sh` and `verify-release.sh` in `/opt/pihole` (run without a clone, it takes them from the latest release and checks each against the release's signed checksum list first), generates the admin password file, and writes the machine's time zone to `docker-compose.override.yml`;
 - checks that the image can be pulled, and offers a registry login if the GHCR package is still private (`docs/SETUP.md` step 5);
 - asks whether DNS should be published only on the machine's LAN address (recommended once the address is fixed) or on every interface;
 - verifies the signed release, pulls it, starts Pi-hole and waits until it is healthy;
@@ -89,7 +94,7 @@ To update automatically, install `deploy/pihole-update.service` and `deploy/piho
 
 </details>
 
-**Quick start from Docker Hub.** [deploy/docker-compose.dockerhub.yml](deploy/docker-compose.dockerhub.yml) is self-contained and carries the same hardening: copy that one file to the host as `docker-compose.yml`, write the `webpassword` file as above, and run `docker compose up -d`. It pulls `docker.io/benheise/pihole-hardened:latest`, which trusts the tag and updates only when you run `docker compose pull`. The installer and `update.sh` verify signatures and pin the digest. They pull from GHCR by default; to pull the Docker Hub copy with the same verification, set `IMAGE_REPO=docker.io/benheise/pihole-hardened` for `update.sh` (in `pihole-update.service` for the timer).
+**Quick start with one file.** [deploy/docker-compose.dockerhub.yml](deploy/docker-compose.dockerhub.yml) is self-contained and carries the same hardening: copy that one file to the host as `docker-compose.yml`, write the `webpassword` file as above, and run `docker compose up -d`. It pulls `ghcr.io/benheise/pihole-hardened:latest`, which trusts the registry and the tag and updates only when you run `docker compose pull`. The installer and `update.sh` verify signatures and pin the digest instead. **There is no Docker Hub copy of this image unless a release says so:** the pipeline can publish one (`docs/SETUP.md`, step 7), and a release that has one lists it under `mirrors` in its signed `image-digests.json`. A `pihole-hardened` image on Docker Hub that no release lists is not from this project. To pull a listed copy with the same verification, set `IMAGE_REPO=docker.io/<namespace>/pihole-hardened` for `update.sh` (in `pihole-update.service` for the timer).
 
 **How updates behave.** The timer runs `update.sh` every night at about 04:30. Each run verifies the newest release (signature, checksums, attestations) and:
 
@@ -97,7 +102,14 @@ To update automatically, install `deploy/pihole-update.service` and `deploy/piho
 - refuses to move to an older release than the one running (`ALLOW_DOWNGRADE=1` overrides), since a re-published old release would still carry valid signatures;
 - skips the update when the running Pi-hole can't resolve external names either, so an outage upstream isn't blamed on a release;
 - saves a Teleporter backup of the settings to `/opt/pihole/backups` (the newest five are kept);
-- after the switch, requires the container to be healthy, to resolve external names and to answer its API within a few minutes. The image's own health check only resolves `pi.hole`, which Pi-hole answers by itself even when nothing else resolves. If any check fails, the previous release comes back and the failed one is recorded as `SKIP_DIGEST` in `.env`, so it isn't retried every night.
+- after the switch, requires the container to be healthy, to resolve external names and to answer its API within a few minutes. The image's own health check only resolves `pi.hole`, which Pi-hole answers by itself even when nothing else resolves. If any check fails, the previous release comes back and the failed one is recorded as `SKIP_DIGEST` in `.env`, so it isn't retried every night;
+- finishes a switch that was cut short (power loss, reboot) on the next run: the new release gets its checks then, and is rolled back if it fails them;
+- keeps the image of the release it just left (`PREVIOUS_IMAGE` in `.env`), so going back by hand needs no download, and removes only the one before that. Other images on the machine are not touched.
+
+Two things it reports without stopping (in its log, and to `--notify`):
+
+- **The newest release is more than 21 days old** (`MAX_RELEASE_AGE_DAYS`). Releases are rebuilt weekly, so that means the pipeline has stopped and "up to date" no longer means patched.
+- **The newest release ships a different `update.sh` or `verify-release.sh` than the ones installed.** They are never replaced automatically: scripts that run as root on the Pi change only when you re-run the installer, which keeps settings, data and password.
 
 DNS is unavailable for a few seconds during a switch, and for a few minutes if a release fails its checks.
 
@@ -107,7 +119,7 @@ DHCP needs extra capabilities and host networking; see the comments at the end o
 
 **Portainer.** The simplest route is the installer: it replaces an existing Portainer stack's container, keeps its data and password, and the nightly timer then handles updates; delete the stack in Portainer afterwards. To keep managing Pi-hole as a Portainer stack instead, the pasted compose file needs three changes, because a stack in Portainer's web editor has no folder of its own: replace `./webpassword` and `./etc-pihole` with absolute paths that exist on the Docker host, and replace the whole `image:` value with `ghcr.io/benheise/pihole-hardened@sha256:...` (or set `PIHOLE_IMAGE` under the stack's environment variables). `update.sh` does not manage a Portainer stack; update it by changing the digest after running `scripts/verify-release.sh`.
 
-**What the installer trusts.** The Pi-hole image itself is verified: signature, signed checksum manifest and attestations, before anything is started. The tools that do the verifying are trusted on first use: `cosign` is downloaded from its GitHub release and checked against the checksum file published beside it (which proves the download is intact, not who made it); Docker, when missing, is installed by Docker's own script from `get.docker.com`; and when the installer runs without a clone, the compose file and the two scripts come from this repository over HTTPS at the latest release tag. If that is more trust than you want to extend, install Docker and cosign from sources you have verified and run the installer from a clone you have reviewed; it only installs what is missing. A registry token entered for a private package is stored in `/opt/pihole/.docker`, readable by root only.
+**What the installer trusts.** The Pi-hole image is verified before anything is started: signature, signed checksum manifest and attestations. Run from the one-line command, the installer is the latest release's, and it checks the release's signed checksum list and each deployment file against it before installing any of them; you can check the installer itself the same way before running it (above). What remains trusted on first use: `cosign` is downloaded from its GitHub release and must match hashes written into the installer (they were checked against Sigstore's own signatures on those binaries when the version was pinned); Docker, when missing, is installed by Docker's own script from `get.docker.com`; and GitHub, which serves the release. If that is more trust than you want to extend, install Docker and cosign from sources you have verified and run the installer from a clone you have reviewed; it only installs what is missing. A registry token entered for a private package is stored in `/opt/pihole/.docker`, readable by root only.
 
 ## Verify a release yourself
 
@@ -128,13 +140,15 @@ Renovate PR (upstream bump, base digest, action SHA) ─ or ─ upstream-watch i
                  │    └─ one index → SLSA provenance + keyless signature
                  ├─ scan × 3 platforms: Trivy + Grype gates → signed SBOM, vuln, VEX attestations
                  │    └─ embedded libraries scanned from the SBOM (reported, not a gate)
-                 ├─ lab × 2 (amd64, arm64): official vs. hardened image, same tests
+                 ├─ lab × 2 (amd64, arm64): official vs. hardened image, same tests;
+                 │    └─ FTL binary identical to the one in the official image
                  └─ publish: upstream drift gate → GHCR tags (+ identical signed copy on
-                      Docker Hub, if configured) → compliance bundle, signed SHA256SUMS, release
+                      Docker Hub, if configured) → compliance bundle and deployment files,
+                      signed SHA256SUMS, release
                  (any failure: nothing is published; an issue is opened)
 ```
 
-The release workflow runs on every change to `main` that touches the image, pins, scripts, lab or workflows, and every Monday. Changes to documentation or `deploy/` alone do not start a release.
+The release workflow runs on every change to `main` that touches the image, pins, scripts, lab, workflows or `deploy/`, and every Monday. Changes to documentation alone do not start a release.
 
 Some things are deliberately left to a person, each through a reviewed pull request:
 
@@ -143,7 +157,7 @@ Some things are deliberately left to a person, each through a reviewed pull requ
 - **Updating the pinned Trivy and ORAS download hashes** when a new version is proposed.
 - **Updating `vex/EMBEDDED-TRIAGE.md`** when a release reports a CVE in an embedded library that isn't triaged yet.
 
-`upstream-watch.yml` checks every day whether Pi-hole, Trivy or ORAS has a release newer than the pins and keeps one issue open while that is so. It works without Renovate.
+`upstream-watch.yml` runs every day and keeps an issue open while any of these is true: Pi-hole, Trivy, ORAS or cosign has a release newer than the pins; the newest release is more than nine days old (the weekly run did not start, or GitHub switched the schedule off); the image name the one-file quick start pulls does not serve the newest release. It also re-enables the scheduled workflows on every run, because GitHub disables them after 60 days without repository activity. It works without Renovate. Its logic is in `scripts/upstream-watch.sh`, so it can be run and tested outside GitHub.
 
 ## What each release contains
 
@@ -160,6 +174,7 @@ Some things are deliberately left to a person, each through a reviewed pull requ
 | `licenses.csv` | Component license inventory |
 | `control-mapping.md` | CMMC Level 1, NIST SP 800-190, SSDF and SLSA mapping |
 | `RELEASE-NOTES.md` | The release description: digest, upstream versions, scan and lab summary |
+| `install.sh`, `update.sh`, `verify-release.sh`, `docker-compose.yml`, `pihole-update.*` | The deployment files as of this release, covered by the signed checksums like everything else |
 | `VERIFY.md`, `SHA256SUMS`, `SHA256SUMS.sigstore.json` | Verification instructions and signed checksums |
 
 These are evidence for an assessment, not a compliance determination. This system is not authorized for CUI.
@@ -170,9 +185,9 @@ These are evidence for an assessment, not a compliance determination. This syste
 Dockerfile             hardened image (multi-stage, pinned inputs)
 upstream.env           upstream versions and tool pins (Renovate-managed)
 .github/workflows/     ci, build (reusable), release, upstream-watch, scorecard
-scripts/               scanning, SBOM completion, smoke test, package and tag drift, upstream version check, bundle, Docker Hub copy, verification
+scripts/               scanning, SBOM completion, smoke test, package and tag drift, FTL second-channel check, daily watch, bundle, Docker Hub copy, verification
 lab/                   functional parity lab (lab/LAB-PLAN.md); security test scripts (lab/security/)
-deploy/                installer, compose files (GHCR by digest, Docker Hub by tag), update script, systemd units
+deploy/                installer, compose files (by digest for the installer, by tag in one file), update script, systemd units
 compliance/            control mapping
 vex/                   OpenVEX statements; triage of CVEs in embedded libraries
 docs/                  setup walkthrough (SETUP.md); test record, lab reports and security reviews (verification/)

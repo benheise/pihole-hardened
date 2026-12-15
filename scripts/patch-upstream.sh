@@ -33,8 +33,12 @@
 #     from the Docker secret as FTLCONF_webserver_api_password, so it stays in
 #     cleartext in the environment of FTL, crond and every cron job for the
 #     life of the container. Instead it is stored as a hash in pihole.toml
-#     with "pihole-FTL --config", the way start.sh already sets other keys,
-#     before crond or FTL start. Side effect: the password is no longer
+#     before crond or FTL start. The hash is computed by one short-lived
+#     pihole-FTL call that gets the password in its own environment (readable
+#     by root only), and only the hash goes on a command line: command lines
+#     are visible to every user of the Docker host in "ps". (The first version
+#     of this patch, 2026-12-06, put the password itself on a command line for
+#     a moment at every start.) Side effect: the password is no longer
 #     read-only in the web interface; the next start sets it from the secret
 #     again.
 # The patches are pattern-based: when upstream changes or fixes a line, the
@@ -89,7 +93,7 @@ fi
 if grep -Eq '^[[:space:]]*FTLCONF_webserver_api_password=\$\(<"/run/secrets/\$\{WEBPASSWORD_FILE\}"\)$' "$FUNCS" &&
    grep -Eq '^[[:space:]]*export FTLCONF_webserver_api_password$' "$FUNCS"; then
   sed -i -E \
-    -e 's|^([[:space:]]*)FTLCONF_webserver_api_password=\$\(<"/run/secrets/\$\{WEBPASSWORD_FILE\}"\)$|\1setFTLConfigValue "webserver.api.password" "$(<"/run/secrets/${WEBPASSWORD_FILE}")"|' \
+    -e 's|^([[:space:]]*)FTLCONF_webserver_api_password=\$\(<"/run/secrets/\$\{WEBPASSWORD_FILE\}"\)$|\1setFTLConfigValue "webserver.api.pwhash" "$(FTLCONF_webserver_api_password="$(<"/run/secrets/${WEBPASSWORD_FILE}")" pihole-FTL --config -q webserver.api.pwhash)"|' \
     -e '/^[[:space:]]*export FTLCONF_webserver_api_password$/d' \
     -e 's|Setting FTLCONF_webserver_api_password from file|Setting the web interface password from file (stored as a hash)|' \
     "$FUNCS"

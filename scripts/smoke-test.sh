@@ -65,7 +65,17 @@ for proc in pihole-FTL:pihole crond:root; do
   [ -n "$envs" ] || fail "empty environment read for $name"
   if grep -q '^FTLCONF_webserver_api_password=' <<<"$envs"; then fail "the password is in the environment of $name"; fi
 done
-echo "ok   API login (password from secret file, in no process environment)"
+# Nor on any command line, which every user of the Docker host can read in
+# "ps": run the shipped function again with pihole-FTL wrapped to record its
+# arguments. Only the hash may appear there.
+docker exec -e WEBPASSWORD_FILE=webpassword "$N" bash -c '
+  pihole-FTL() { printf "%s\n" "$*" >>/tmp/ftl-args; command pihole-FTL "$@"; }
+  . /usr/bin/bash_functions.sh && setup_web_password >/dev/null' || fail "setup_web_password failed when run again"
+docker exec "$N" grep -q 'webserver.api.pwhash' /tmp/ftl-args || fail "setup_web_password did not set the password hash"
+docker exec "$N" grep -q 'smoke-test' /tmp/ftl-args && fail "the password is passed on a command line at start"
+sid2=$(docker exec "$N" curl -sk -X POST https://127.0.0.1/api/auth -d '{"password":"smoke-test"}' | jq -r '.session | select(.valid) | .sid')
+[ -n "$sid2" ] || fail "API login failed after the password hash was set again"
+echo "ok   API login (password from secret file, in no process environment or command line)"
 
 # The admin-to-code-execution guard is upstream's: the API refuses to change
 # the settings that would let a logged-in admin (or a stolen session) run

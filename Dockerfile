@@ -19,8 +19,8 @@
 #   - tini runs as PID 1
 #   - base-layer packages are upgraded ("apk upgrade") at build time
 #   - no "# syntax=" line, so builds don't pull a mutable frontend image
-# The upstream startup scripts are used as they are, except for two patched
-# lines (scripts/patch-upstream.sh). The container starts as
+# The upstream startup scripts are used as they are, except for the five
+# changes scripts/patch-upstream.sh makes at build. The container starts as
 # root by design: start.sh sets file capabilities on pihole-FTL, then drops
 # to the "pihole" user with capsh before starting FTL.
 
@@ -128,11 +128,14 @@ RUN set -eu; \
     adduser -S pihole -G pihole -u "${PIHOLE_UID}"
 WORKDIR /
 
-# Upstream startup scripts from the checkout of the release tag. Two lines are
-# patched, where root writes through a path the unprivileged pihole user
+# Upstream startup scripts from the checkout of the release tag, with five
+# changes: two where root writes through a path the unprivileged pihole user
 # controls (the weekly gravity cron job's log redirect, and the creation of
-# adlists.list at start). scripts/patch-upstream.sh explains both; the smoke
-# test fails if root can be made to write through a planted symlink.
+# adlists.list at start), and three that take root or the cleartext password
+# out of places that don't need them (update checker, log rotation, the
+# password from the secret file). scripts/patch-upstream.sh explains each; the
+# smoke test fails if root can be made to write through a planted symlink, or
+# if the password shows up in a process environment or on a command line.
 COPY --chmod=0755 upstream/src/bash_functions.sh upstream/src/prefix-time.sh upstream/src/start.sh /usr/bin/
 COPY upstream/src/crontab.txt /crontab.txt
 RUN --mount=type=bind,source=scripts/patch-upstream.sh,target=/tmp/patch-upstream.sh \

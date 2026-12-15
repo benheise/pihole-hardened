@@ -33,7 +33,7 @@ services:
       # login, and can make the UI unresponsive with ~50 idle connections.
       # DNS keeps working through all of that. Use a long password, turn on
       # 2FA (Settings > Web interface / API), and never publish port 80: the
-      # login also works over plain HTTP. See docs/verification/SECURITY-REVIEW-2026-11-20.md.
+      # login also works over plain HTTP. Tested 2026-11-20 (docs/verification/VERIFICATION.md).
       - "127.0.0.1:8443:443/tcp"
     environment:
       TZ: America/New_York

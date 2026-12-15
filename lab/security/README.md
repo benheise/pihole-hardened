@@ -1,7 +1,9 @@
 # Security test harness
 
-The scripts used for the 2026-11-20 review
-([docs/verification/SECURITY-REVIEW-2026-11-20.md](../../docs/verification/SECURITY-REVIEW-2026-11-20.md)).
+The scripts used for the 2026-11-20 review (summarized in
+[docs/verification/VERIFICATION.md](../../docs/verification/VERIFICATION.md);
+the full write-up is held back until Pi-hole has released fixes for the
+findings reported to it privately).
 They attack a running Pi-hole the way a LAN device, a logged-in admin, or a
 hostile blocklist server would, and report what got through. CI does not run
 them: several take the web interface down on purpose, and a full pass takes

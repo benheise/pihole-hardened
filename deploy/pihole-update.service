@@ -11,8 +11,10 @@ Type=oneshot
 # Set to your GitHub owner/repo (deploy/install.sh fills this in)
 Environment=REPO=benheise/pihole-hardened
 Environment=PIHOLE_DIR=/opt/pihole
-# Uncomment to pull from Docker Hub instead of GHCR (same signed image)
-#Environment=IMAGE_REPO=docker.io/benheise/pihole-hardened
+# To pull a Docker Hub copy instead of GHCR, name it here. It must be listed
+# under "mirrors" in the release's signed image-digests.json (it is only when
+# the repository publishes one: docs/SETUP.md, step 7), or the update stops.
+#Environment=IMAGE_REPO=docker.io/<namespace>/pihole-hardened
 # cosign keeps its Sigstore trust root cache under $HOME
 Environment=HOME=/var/lib/pihole-update
 StateDirectory=pihole-update
