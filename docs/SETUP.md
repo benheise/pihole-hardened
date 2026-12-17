@@ -133,7 +133,7 @@ On the Pi, one command does the whole installation: prerequisites, files,
 password, signature check, start, and the nightly update timer.
 
 ```sh
-sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/OWNER/pihole-hardened/main/deploy/install.sh)"
+sudo bash -c "$(curl -fsSL https://github.com/OWNER/pihole-hardened/releases/latest/download/install.sh)"
 ```
 
 Replace `OWNER` with your GitHub account name (the Pi has no `$OWNER`
@@ -164,14 +164,17 @@ From then on, the pipeline runs without you:
   CI passes. Everything else waits for your review: Pi-hole releases (about
   monthly), GitHub Actions (one grouped PR a week), Trivy, ORAS and a new
   Alpine minor version. The README explains why (*How the pipeline works*).
-- `upstream-watch.yml` checks daily whether Pi-hole, Trivy or ORAS has a
-  newer release than the pins and keeps an issue titled "Upstream update
-  available" open until the pins catch up. It is the safety net for a
-  Renovate that stopped running, or was never installed.
+- `upstream-watch.yml` checks daily whether Pi-hole, Trivy, ORAS or cosign
+  has a newer release than the pins and keeps an issue titled "Upstream
+  update available" open until the pins catch up. It is the safety net for a
+  Renovate that stopped running, or was never installed. The same run opens
+  "No release for more than 9 days" when the weekly release has not
+  appeared, and re-enables the scheduled workflows (see the end of this
+  page).
 - Every merge that changes the pins, the Dockerfile, scripts, lab, VEX or
-  workflows, and every Monday, the release workflow builds, scans, lab-tests
-  and publishes. A change to documentation or `deploy/` alone does not start
-  a release.
+  workflows or `deploy/`, and every Monday, the release workflow builds,
+  scans, lab-tests and publishes. A change to documentation alone does not
+  start a release.
 - The Pi's timer verifies the newest release every night and installs it
   once it is 48 hours old, after checking that the running Pi-hole works.
   After the switch it requires external names to resolve and the API to
@@ -184,7 +187,11 @@ the Pi-hole release notes first; the "Upstream update available" issue lists
 what is pending); review Trivy and ORAS updates (Renovate bumps the
 version; you verify and update the two tarball hashes in `upstream.env`, for
 Trivy ideally against a second channel such as the
-`ghcr.io/aquasecurity/trivy` image); review VEX pull requests; when a
+`ghcr.io/aquasecurity/trivy` image); move the cosign pin in
+`deploy/install.sh` when the issue lists a newer one (the comment next to it
+shows how to check the three hashes against Sigstore's signatures); re-run
+the installer on a Pi when its updater reports that a release ships newer
+scripts; review VEX pull requests; when a
 release's `vulnerability-report.md` lists a CVE in an embedded library that
 `vex/EMBEDDED-TRIAGE.md` doesn't cover, judge it and add it there; handle a
 "Release pipeline failing" issue if one appears. One of its causes is deliberate: the release refuses to publish when
@@ -258,10 +265,14 @@ use this.
 
 People who only want to run the image can use
 `deploy/docker-compose.dockerhub.yml`: one self-contained file with the same
-hardening, pulling `docker.io/OWNER/pihole-hardened:latest` (the `sed` in
-step 3 fills in `OWNER`; edit it if your Docker ID differs from your GitHub
-account). CI keeps it identical to `deploy/docker-compose.yml` apart from the
-image line.
+hardening. It pulls `ghcr.io/OWNER/pihole-hardened:latest` by default. Once
+your Docker Hub copy exists and a release lists it under `mirrors`, you can
+change the default in that file to `docker.io/your-docker-id/pihole-hardened:latest`.
+Do it in that order: a compose file or README that names a Docker Hub
+repository before it exists invites someone else to register the name and
+publish under it. The daily watch opens an issue when the name in that file
+does not serve the newest release. CI keeps the file identical to `deploy/docker-compose.yml`
+apart from the image line.
 
 To have a Pi pull from Docker Hub instead of GHCR with verification, set
 `IMAGE_REPO=docker.io/your-docker-id/pihole-hardened` for `update.sh` (there
@@ -273,7 +284,12 @@ one daily pull by digest is far below the limit.
 Two things to know:
 
 - GitHub pauses scheduled workflows in a public repository after 60 days
-  without repository activity. Merges count; if nothing merges for two
-  months, GitHub emails you and one click re-enables them.
+  without repository activity. `upstream-watch.yml` re-enables them through
+  the API on every daily run, which GitHub counts as activity. That has not
+  been observed over a real 60-day gap yet, so there are two more nets: the
+  watch opens an issue when the newest release is more than nine days old,
+  and each Pi's updater warns (and notifies, with `--notify`) when it is more
+  than 21 days old. If GitHub does email you that workflows were disabled,
+  one click re-enables them.
 - ORAS (the tool that copies the image) is pinned by hash in `upstream.env`
   like Trivy, so its updates wait for your review too.

@@ -18,6 +18,7 @@ on:
       - "scripts/**"
       - "lab/**"
       - "compliance/**"
+      - "deploy/**"
       - .github/workflows/build.yml
       - .github/workflows/release.yml
   schedule:
@@ -222,6 +223,13 @@ jobs:
           SUBJECT_IMAGE: ${{ needs.resolve.outputs.image }}@${{ needs.build.outputs.digest }}
           CONTROL_IMAGE: docker.io/pihole/pihole:${{ needs.resolve.outputs.docker_tag }}
         run: bash lab/run-lab.sh
+      # The lab has just pulled both images. FTL comes from a GitHub release
+      # asset; the official image holds upstream's own copy of it.
+      - name: FTL binary is identical to the official image's (second channel)
+        env:
+          SUBJECT_IMAGE: ${{ needs.resolve.outputs.image }}@${{ needs.build.outputs.digest }}
+          CONTROL_IMAGE: docker.io/pihole/pihole:${{ needs.resolve.outputs.docker_tag }}
+        run: bash scripts/check-ftl-second-channel.sh "$SUBJECT_IMAGE" "$CONTROL_IMAGE"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

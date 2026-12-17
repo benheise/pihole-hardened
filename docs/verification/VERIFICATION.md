@@ -184,8 +184,8 @@ against the real Docker Hub (the tests used local registries), and whether
 Docker Hub serves the copied attachments through its referrers API or the
 tag fallback (ORAS and cosign handle both).
 
-`deploy/docker-compose.dockerhub.yml` (the self-contained Docker Hub compose
-file) was started as-is with only `PIHOLE_IMAGE` pointed at the local build:
+`deploy/docker-compose.dockerhub.yml` (the self-contained compose file that
+pulls by tag; since 2026-12-15 from GHCR by default) was started as-is with only `PIHOLE_IMAGE` pointed at the local build:
 healthy, DNS answers on the published port 53, the UI answers on
 127.0.0.1:8443, API login works with the secret-file password, and the
 container has the 7 capabilities and `no-new-privileges`.
@@ -197,8 +197,9 @@ in only one of the two files.
 The pins moved to docker-pi-hole 2026.11.0, FTL v6.9 and Core v6.6 (Web
 v6.6.1 unchanged), `sudo` left the image (upstream now drops privileges with
 `setpriv`), and `scripts/patch-upstream.sh` closes two root-writes-through-a-
-`pihole`-owned-path cases in upstream's container scripts. Findings and method:
-[SECURITY-REVIEW-2026-11-19.md](SECURITY-REVIEW-2026-11-19.md).
+`pihole`-owned-path cases in upstream's container scripts. The findings and
+method are in the review of 2026-11-19, which is held back until Pi-hole has
+released fixes for what was reported to it privately.
 
 | Check | Result |
 |---|---|
@@ -218,9 +219,9 @@ The GitHub workflows don't use a layer cache.
 
 ## 2026-11-20: web application and network service review
 
-Method, findings and what remains untested:
-[SECURITY-REVIEW-2026-11-20.md](SECURITY-REVIEW-2026-11-20.md). The scripts
-are in `lab/security/`.
+Method, findings and what remains untested are in the review of 2026-11-20,
+held back for the same reason as the one of 2026-11-19. The scripts are in
+`lab/security/`.
 
 | Check | Result |
 |---|---|
@@ -306,7 +307,7 @@ with Docker 29.9 and compose 5.7, against the published `2026.11.0-h2`:
 | Existing container that kept its data only inside the container | Data copied out to `/opt/pihole/etc-pihole`; custom DNS record still present |
 | Answer "n" to the replace question at a terminal | Stopped; existing container untouched |
 | New container cannot start (port 8443 held by another process) | Old container and its data put back, installer exits with an error |
-| Script alone, no clone, `--repo` given | Fetched the deployment files at the latest release tag and installed |
+| Script alone, no clone, `--repo` given | Fetched the deployment files at the latest release tag and installed (since 2026-12-15: from the release's signed assets) |
 | Script alone, no `--repo` | Stops and asks for it |
 
 Not tested: the signature checks inside this run (a stand-in for `cosign`
@@ -385,3 +386,77 @@ Not tested: the systemd timer drop-in from `--update-time` and the
 `OnFailure=` hook under real systemd (`systemd-analyze verify` passes on the
 units); real signature verification (Sigstore is unreachable from the test
 host); ARM; Renovate itself, which is still not installed on the repository.
+
+## Independent review and fixes (2026-12-15)
+
+A second adversarial review, started from the published state (`main` at
+`f7ad70c`, release `2026.11.0-h8`) instead of from the earlier reviews'
+conclusions, and aimed first at the code added on 2026-12-06, which had not
+been reviewed. Tested on amd64 with Docker 29.10 and Compose 5.8, on an image
+built from this tree (`pihole-hardened:rv`) and on the published `-h8`.
+
+**First real signature checks.** Earlier test hosts could not reach Sigstore,
+so every earlier run used a stand-in for `cosign`. This one could:
+
+| Check | Result |
+|---|---|
+| `scripts/verify-release.sh benheise/pihole-hardened latest` with cosign 3.1.6 | `2026.11.0-h8`: checksum manifest, image index and all 12 platform attestations verify (63 s). `-h5` verifies too |
+| All 34 assets of `-h8` against its signed `SHA256SUMS` | Match |
+| `deploy/install.sh` alone on a machine without cosign, against the real release | cosign 3.1.6 downloaded and matched the pinned hash; release verified by the real cosign; Pi-hole started healthy |
+| `deploy/update.sh` from `-h6` to `-h8` with the real verifier | Backup saved, switched, healthy, login with the same password works |
+
+**What the review found, and the test for each fix**
+
+| # | Finding | Fix | Test | Result |
+|---|---|---|---|---|
+| 1 | `upstream-watch.yml` had failed on every run since it was added (8 of 8). GitHub starts steps with `bash -e`; the step ended at the first "something is newer" exit status, before it could open the issue. The 2026-12-06 test ran the script body without `-e`. | Logic moved to `scripts/upstream-watch.sh` | The script under `bash -e` with a stand-in for `gh`: pins behind; unchanged second run; pins current; no release yet; API errors | Opens one issue, leaves it alone when nothing changed, closes it; exit 1 only when a check could not be made |
+| 2 | The scheduled release of 2026-12-07 never started ("startup failure"), so no release that week, and nothing reported it: the failure job is part of the run that did not start. The same gap covers GitHub switching schedules off after 60 days without activity. | The watch opens "No release for more than 9 days" and re-enables the scheduled workflows through the API on every run; `update.sh` warns when the newest release is older than `MAX_RELEASE_AGE_DAYS` (21) | Watch: newest release 12 days old, then a fresh one. Updater: a 30-day-old newest release, twice | Issue opened, then closed. Updater: warning in the log each run, one notification per week |
+| 3 | The quick-start compose file and the README named a Docker Hub image that no release has published. | The file pulls from GHCR by default; the README says how to tell a real copy (listed under `mirrors` in the signed `image-digests.json`); the watch checks daily that the name in the file serves the newest release's digest | Watch with the new default, and with the old one | New: digests equal. Old: issue "The by-tag image name does not serve the newest release" |
+| 4 | The 2026-12-06 password change put the cleartext password on a command line (`pihole-FTL --config webserver.api.password <password>`) for a moment at every start. Command lines are readable by every user of the Docker host. Seen once in two restarts of `-h8` by polling `/proc`. | The hash is computed by a `pihole-FTL` call that gets the password in its own environment; only the hash is passed on a command line | Smoke test: the shipped function run with `pihole-FTL` wrapped to record its arguments | New build: only the hash. `-h8`: the smoke test **fails** ("the password is passed on a command line at start") |
+| | | | Data from `-h8`, then the new build; empty password file | Login works with the same password; an empty file falls through to upstream's random password, as before |
+| 5 | `update.sh`: a run cut short between the switch and its checks left the new release recorded as current, never checked. | `PENDING_FROM` in `.env` from the switch until the checks are done; the next run finishes them first | `.env` prepared as after a cut-short switch, with the broken release and with a good one | Broken: checked, rolled back in 227 s, `SKIP_DIGEST` set, exit 1. Good: confirmed, then "up to date" |
+| 6 | `update.sh`: the timer and a run by hand could replace the container at the same time. | `flock` | Two runs started one second apart | The second: "another update.sh is running here; nothing done" |
+| 7 | `update.sh`: with a first web port that redirects (`80r,443s`) the API check got a 308 to `https://pi.hole/...` and failed, so a working Pi-hole was reported as broken and never updated. | Every configured port is tried, redirect-only ports skipped | Container with `FTLCONF_webserver_port=80r,443s`, then an update | Before: "not a release problem. Not updating." After: the update ran |
+| 8 | `update.sh` ran `docker image prune -f`, which removes unused images of every project on the machine. | Only this project's image from two releases back is removed; the previous one is kept (`PREVIOUS_IMAGE`) | `-h6` to `-h8` to a new build | After the second update `-h6` is gone and `-h8` is kept |
+| 9 | Deployment files were outside everything that is signed: the one-line command ran `install.sh` from `main`, the installer took `update.sh` and the verifier from the repository at a tag, and took cosign from "latest" with the checksum file beside it. | The deployment files are release assets listed in the signed `SHA256SUMS`; the one-line command runs the release's installer; run alone, the installer verifies the list's signature and each file against it; cosign is pinned by version and hash; changes under `deploy/` now start a release | Bundle built from `-h8`'s evidence; installer against a local copy of a release: with real cosign and one line added to the list, with a changed manifest, and (stand-in cosign) with a changed `update.sh` | Bundle: 41 files, 7 deployment files in the list. Installer stops each time: "not signed by the release workflow", "does not match its signed checksum list". With an intact release it reports "six files match it" and installs them |
+| | | For a release that predates this (`-h8`), the installer falls back to the files at the tag and says so. The signed list is what tells it, so the fallback can't be forced for a newer release | Real `-h8`, real cosign | "release 2026.11.0-h8 has no signed deployment files; they were taken from the repository at that tag" |
+| 10 | Scripts on a Pi never change after installation, and nothing said when they fell behind. | `update.sh` compares itself and the verifier with the newest release's signed list and reports a difference (log, one notification per release). It does not replace them | A list with a different `update.sh` hash, twice; then a matching list | One notification; cleared when they match |
+| 11 | FTL was checked only against the `.sha1` published next to it (same channel). | `scripts/check-ftl-second-channel.sh` in the release's lab jobs: when both images carry the same FTL version, the binary must be byte-identical to the one in the official image | New build vs. official `2026.11.0`; vs. `2026.10.1` (older FTL); a build with one byte appended to FTL | Identical (`sha256:8203d625…865d`); "different versions, nothing to compare"; fails. By hand, arm64 and arm/v7 of `-h8` are identical to the official image too |
+
+Also corrected: the README, the Dockerfile and the control mapping still said
+two lines of upstream's scripts are patched (five changes since 2026-12-06),
+and the README linked to two security reviews that are not in the repository.
+
+**Checked again and found sound.** The 13-check smoke test passes on the
+published `-h8`. Planted as the `pihole` user and followed by a restart,
+symlinks at `pihole.toml`, its lock file, a config backup and `FTL.log`
+were not written through by root (`start.sh` then stops the container after
+30 s, which is a denial of service the `pihole` user already has). Upstream's
+gravity, update-check and version scripts drop to `pihole` or parse without
+executing. A fresh Trivy scan of `-h8` with today's database: 0 findings.
+Repository settings: PR-only `main`, three required checks, no bypass,
+immutable releases, private vulnerability reporting on.
+
+**Whole tree after the fixes**
+
+| Check | Result |
+|---|---|
+| `scripts/smoke-test.sh pihole-hardened:rv` | **PASS**, 13 checks (the login check now covers command lines) |
+| Functional parity lab against `pihole/pihole:2026.11.0` | **PASS**: core 40/40, 40/40 identical, posture 7/7, variants 9/9 (14 min) |
+| Vulnerability gate (Trivy 0.69.3) on the new build | 0 findings |
+| shellcheck, actionlint, zizmor (pedantic, offline), `trivy config`, compose parity, `upstream.env` format | Clean |
+
+Not tested: the watch on GitHub itself (it runs after the merge; in
+particular whether the API re-enable really resets the 60-day clock can only
+be seen after 60 days); the installer's verified-download path with a real
+signature (no release carries the deployment files until this is merged; it
+was run with a stand-in for cosign, and its refusals with the real one); the
+README's verify-before-running commands, for the same reason; systemd units
+under real systemd; ARM hardware; Renovate, still not installed.
+
+Still open from the 2026-12-06 review: upstream DNS is plaintext and
+unvalidated by default; container root is host root unless Docker runs with
+user namespaces; Harden-Runner is in audit mode; arm/v7 is built but never
+run; builds are not reproducible. Trivy (0.69.3, newest 0.77.0) and ORAS
+(1.3.6, newest 1.4.0) are behind their newest releases; the watch will now
+open the issue for them, and the bumps need their hashes reviewed.

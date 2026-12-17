@@ -60,9 +60,9 @@ you've drawn it. Many organizations treat it as part of boundary protection
 | PS.1 Protect all forms of code | Branch ruleset on `main`; required checks; PR-only changes |
 | PS.2 Provide a mechanism for verifying release integrity | Cosign keyless signatures on the image and the checksum manifest |
 | PS.3 Archive and protect each release | GitHub releases with SBOMs, provenance and scan results, immutable when release immutability is enabled (`docs/SETUP.md` step 2); signed checksum manifest |
-| PW.4 Reuse existing, well-secured software | Upstream Pi-hole and Alpine pinned by version/digest; upstream code used unmodified except two patched lines in the startup scripts (`scripts/patch-upstream.sh`); package drift check against upstream; every release records what each upstream tag resolved to, and the next release refuses to publish if a tag's content moved without its name changing (`scripts/check-upstream-drift.sh`) |
+| PW.4 Reuse existing, well-secured software | Upstream Pi-hole and Alpine pinned by version/digest; upstream code used unmodified except five small changes to the startup scripts made at build (`scripts/patch-upstream.sh`); FTL binary compared with the official image's before each release; package drift check against upstream; every release records what each upstream tag resolved to, and the next release refuses to publish if a tag's content moved without its name changing (`scripts/check-upstream-drift.sh`) |
 | PW.7 / PW.8 Review and test | Lint gates; smoke test; functional parity lab (official vs. hardened) on amd64 and arm64 before every release; manual security reviews with dynamic scanning and fuzzing recorded in `docs/verification/` (latest 2026-11-20) |
-| RV.1 Identify vulnerabilities on an ongoing basis | Weekly rebuild and scan; SARIF in GitHub code scanning; Renovate; daily upstream version check |
+| RV.1 Identify vulnerabilities on an ongoing basis | Weekly rebuild and scan; SARIF in GitHub code scanning; Renovate; daily watch (newer upstream releases, a release older than nine days); the updater on each Pi warns when the newest release is older than 21 days |
 | RV.2 Assess, prioritize and remediate | Gate on fixable HIGH/CRITICAL; reviewed OpenVEX statements for exceptions |
 | RV.3 Analyze root causes | Defects traced to upstream are reported upstream |
 

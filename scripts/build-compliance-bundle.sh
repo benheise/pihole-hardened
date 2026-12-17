@@ -34,6 +34,14 @@ for d in "$A"/lab/lab-*/; do
   [ -f "$d/LAB-REPORT.md" ] && cp "$d/LAB-REPORT.md" "$O/lab-report-$(basename "$d" | sed 's/^lab-//').md"
 done
 
+# ---- deployment files: what a Pi downloads and runs as root ----
+# Listed in the signed SHA256SUMS like everything else, so install.sh can
+# check what it downloads before using it, and update.sh can tell when the
+# scripts installed on a Pi are no longer the released ones.
+cp "$ROOT/deploy/install.sh" "$ROOT/deploy/update.sh" "$ROOT/scripts/verify-release.sh" \
+  "$ROOT/deploy/docker-compose.yml" "$ROOT/deploy/pihole-update.service" \
+  "$ROOT/deploy/pihole-update-notify.service" "$ROOT/deploy/pihole-update.timer" "$O"/
+
 if [ "${SKIP_PROVENANCE:-0}" != 1 ]; then
   (cd "$O" && gh attestation download "oci://$IMAGE@$DIGEST" --repo "$REPO" >/dev/null)
   mv "$O"/sha256:*.jsonl "$O/provenance.sigstore.jsonl" 2>/dev/null || mv "$O"/sha256*.jsonl "$O/provenance.sigstore.jsonl"
@@ -158,6 +166,11 @@ Manual steps:
       --certificate-identity "$ident/release.yml@refs/heads/main" \\
       --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
+    # 5. The installer and the other deployment files, before running them:
+    #    download install.sh from this release into the folder with SHA256SUMS
+    #    (verified in step 1), then
+    sha256sum -c --ignore-missing SHA256SUMS
+
 Always deploy by digest (\`$IMAGE@$DIGEST\`), not by tag.
 EOF
 if [ -n "${MIRROR_IMAGES:-}" ]; then
@@ -209,6 +222,8 @@ lab_line() { # file -> verdict line
   for f in "$O"/lab-report-*.md; do [ -e "$f" ] && echo "- $(lab_line "$f")"; done
   echo
   echo "**Compliance bundle:** SBOMs (SPDX, CycloneDX), vulnerability reports (Trivy, Grype, SARIF), OpenVEX, SLSA provenance, lab reports, license inventory, control mapping, signed SHA256SUMS. Verify with VERIFY.md."
+  echo
+  echo "**Deployment files:** \`install.sh\`, \`update.sh\`, \`verify-release.sh\`, \`docker-compose.yml\` and the systemd units are attached and covered by the same signed SHA256SUMS (VERIFY.md, step 5)."
   echo
   echo "This bundle is evidence for assessments (NIST SP 800-190, SSDF, CMMC Level 1 practices noted in control-mapping.md). It is not a compliance determination. Not authorized for CUI."
   echo

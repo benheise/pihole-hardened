@@ -1,30 +1,34 @@
-# Pi-hole from the Docker Hub copy of pihole-hardened, with the same hardening
-# as deploy/docker-compose.yml. This file is self-contained: copy it to the
-# host as docker-compose.yml and start it. Nothing else from the repository
-# is needed.
+# Pi-hole from pihole-hardened by tag, in one self-contained file with the same
+# hardening as deploy/docker-compose.yml: copy it to the host as
+# docker-compose.yml and start it. Nothing else from the repository is needed.
 #
 #   mkdir -p /opt/pihole && cd /opt/pihole          # put this file here
 #   openssl rand -base64 24 > webpassword && chmod 600 webpassword
 #   docker compose up -d
 #   docker compose pull && docker compose up -d     # later: update by hand
 #
-# The image is the one the pipeline signs: Docker Hub holds the same digest as
-# GHCR, with its signatures and attestations. Pulling ":latest" trusts Docker
-# Hub and the tag, and updates only when you pull. For verified, automatic
-# updates use deploy/update.sh with IMAGE_REPO=docker.io/benheise/pihole-hardened
-# instead: it checks the signatures, pins the digest in .env (PIHOLE_IMAGE,
-# which this file honours) and rolls back an unhealthy update. To pin by hand:
-#   echo 'PIHOLE_IMAGE=docker.io/benheise/pihole-hardened@sha256:<digest>' > .env
+# Pulling ":latest" trusts the registry and the tag, and updates only when you
+# pull. For verified, automatic updates use deploy/install.sh instead: it
+# checks the signatures, pins the digest in .env (PIHOLE_IMAGE, which this
+# file honours) and rolls back an update that fails. To pin by hand:
+#   echo 'PIHOLE_IMAGE=ghcr.io/benheise/pihole-hardened@sha256:<digest>' > .env
 # (the digest is in each GitHub release's notes and image-digests.json).
 #
-# OWNER is the Docker Hub namespace; change it if it differs from the GitHub
-# account. Tags: latest, the upstream version (2026.10.1), and one per release
+# The image comes from GHCR, where the pipeline publishes it. A Docker Hub
+# copy exists only if the repository's owner has switched it on (docs/SETUP.md,
+# step 7); each release's image-digests.json lists the copies under "mirrors",
+# and a name that is not listed there is not this project's image, whatever it
+# is called. (Until 2026-12-15 this file defaulted to a Docker Hub name; no
+# release has published a Docker Hub copy so far.)
+# To use a listed copy: PIHOLE_IMAGE=docker.io/<namespace>/pihole-hardened:latest
+#
+# Tags: latest, the upstream version (2026.10.1), and one per release
 # (2026.10.1-h42). Platforms: linux/amd64, linux/arm64, linux/arm/v7.
 #
 # Portainer or another web editor: the ./ paths below are relative to this
 # file's folder, which a pasted stack does not have. Use absolute paths on the
 # Docker host instead (for example /opt/pihole/webpassword and
-# /opt/pihole/etc-pihole)).
+# /opt/pihole/etc-pihole).
 #
 # Before first start, free port 53 on the host: set DNSStubListener=no in
 # /etc/systemd/resolved.conf and restart systemd-resolved.
@@ -34,7 +38,7 @@
 # setting are in the comments, which are the same in both files.
 services:
   pihole:
-    image: ${PIHOLE_IMAGE:-docker.io/benheise/pihole-hardened:latest}
+    image: ${PIHOLE_IMAGE:-ghcr.io/benheise/pihole-hardened:latest}
     container_name: pihole
     restart: unless-stopped
     ports:
@@ -48,7 +52,7 @@ services:
       # login, and can make the UI unresponsive with ~50 idle connections.
       # DNS keeps working through all of that. Use a long password, turn on
       # 2FA (Settings > Web interface / API), and never publish port 80: the
-      # login also works over plain HTTP. See docs/verification/SECURITY-REVIEW-2026-11-20.md.
+      # login also works over plain HTTP. Tested 2026-11-20 (docs/verification/VERIFICATION.md).
       - "127.0.0.1:8443:443/tcp"
     environment:
       TZ: America/New_York

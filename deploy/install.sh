@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
 # Install pihole-hardened on this machine in one run.
 #
-#   sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/benheise/pihole-hardened/main/deploy/install.sh)"
+#   sudo bash -c "$(curl -fsSL https://github.com/benheise/pihole-hardened/releases/latest/download/install.sh)"
 #   sudo bash deploy/install.sh                         # from a clone of the repository
 #   sudo bash install.sh --repo benheise/pihole-hardened   # this file alone, another repository
+#
+# The first form runs the installer of the latest release, which is listed in
+# that release's signed SHA256SUMS. To check it before running it, see the
+# README ("Deploy on a Raspberry Pi") or the release's VERIFY.md.
 #
 # What it does, asking before every change outside its own folder:
 #   1. checks the platform, the machine's own DNS and port 53
 #   2. installs what is missing: curl, jq, openssl, iproute2, Docker with the compose
-#      plugin, and cosign 3.x (checked against its published checksums)
+#      plugin, and cosign (the version pinned below, checked against the
+#      hashes in this file)
 #   3. puts the compose file, update.sh and verify-release.sh in /opt/pihole,
 #      taking them from the clone this script sits in or, when run alone, from
-#      the repository at the latest release tag
+#      the latest release, after checking the release's signed checksum list
+#      and each file against it
 #   4. creates the admin password file and a small override file with this
 #      machine's time zone
 #   5. verifies the signed release, pulls the image and starts Pi-hole
@@ -41,6 +47,23 @@
 set -euo pipefail
 
 DEFAULT_REPO="benheise/pihole-hardened"
+# cosign verifies everything else, so it is not taken from "latest" with the
+# checksum file that sits next to it: this version's hashes were checked
+# against Sigstore's own signatures on the three binaries (2026-12-15).
+# upstream-watch.yml opens an issue when a newer cosign exists; to move the
+# pin, verify the new binaries the same way and update the version and the
+# three hashes:
+#   cosign verify-blob --bundle cosign-linux-arm64.sigstore.json \
+#     --certificate-identity keyless@projectsigstore.iam.gserviceaccount.com \
+#     --certificate-oidc-issuer https://accounts.google.com cosign-linux-arm64
+COSIGN_VERSION=v3.1.6
+cosign_sha256() { # <arch as in the release file names>
+  case "$1" in
+    amd64) echo 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 ;;
+    arm64) echo bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334 ;;
+    arm) echo f64110015b4dc491a116f7887c12f0c09f8f91e64b9ec0820e3b423549dc64c4 ;;
+  esac
+}
 REPO=${REPO:-}
 DIR=/opt/pihole
 YES=0
@@ -220,13 +243,12 @@ ok "Docker $(docker version -f '{{.Server.Version}}' 2>/dev/null) with compose $
 if ! cosign_ok; then
   if have cosign; then note "cosign $(cosign_ver) is too old: releases are signed in cosign 3's format."
   else note "cosign is not installed (it verifies the release signatures)."; fi
-  ask "Download the current cosign from github.com/sigstore/cosign and install it to /usr/local/bin?" || die "cosign 3.x is required."
+  ask "Download cosign $COSIGN_VERSION from github.com/sigstore/cosign and install it to /usr/local/bin?" || die "cosign 3.x is required."
   t=$(mktemp -d)
-  base=https://github.com/sigstore/cosign/releases/latest/download
-  curl -fsSL -o "$t/cosign-linux-$ARCH" "$base/cosign-linux-$ARCH" || die "could not download cosign."
-  curl -fsSL -o "$t/cosign_checksums.txt" "$base/cosign_checksums.txt" || die "could not download cosign's checksums."
-  (cd "$t" && grep " cosign-linux-$ARCH\$" cosign_checksums.txt | sha256sum -c - >/dev/null) ||
-    die "the downloaded cosign does not match its published checksum. Nothing was installed."
+  curl -fsSL --retry 3 -o "$t/cosign-linux-$ARCH" "https://github.com/sigstore/cosign/releases/download/$COSIGN_VERSION/cosign-linux-$ARCH" ||
+    die "could not download cosign $COSIGN_VERSION."
+  echo "$(cosign_sha256 "$ARCH")  $t/cosign-linux-$ARCH" | sha256sum -c - >/dev/null 2>&1 ||
+    die "the downloaded cosign is not the $COSIGN_VERSION binary this installer was reviewed with (SHA-256 differs). Nothing was installed."
   install -m 0755 "$t/cosign-linux-$ARCH" /usr/local/bin/cosign
   rm -rf "$t"
   hash -r
@@ -287,14 +309,42 @@ if [ -n "$SRC" ]; then
   cp "$SRC/deploy/docker-compose.yml" "$SRC/deploy/update.sh" "$SRC/scripts/verify-release.sh" \
     "$SRC/deploy/pihole-update.service" "$SRC/deploy/pihole-update-notify.service" "$SRC/deploy/pihole-update.timer" "$TMPD/"
 else
-  rel="https://github.com/$REPO/releases/latest/download"
-  tag=$(curl -fsSL "$rel/image-digests.json" | jq -r .version) || die "could not read the latest release of $REPO. Is the repository public and does it have a release?"
-  printf '%s' "$tag" | grep -Eq '^[A-Za-z0-9._-]+$' || die "unexpected release name '$tag'"
-  raw="https://raw.githubusercontent.com/$REPO/$tag"
-  for f in deploy/docker-compose.yml deploy/update.sh scripts/verify-release.sh deploy/pihole-update.service deploy/pihole-update-notify.service deploy/pihole-update.timer; do
-    curl -fsSL -o "$TMPD/$(basename "$f")" "$raw/$f" || die "could not download $f from $raw"
+  # Run alone: everything comes from the latest release. Its checksum list is
+  # signed by the repository's release workflow; that signature is checked
+  # first, and every file is checked against the list before it is used.
+  rel=${PIHOLE_RELEASE_BASE:-https://github.com/$REPO/releases}   # (the variable is for tests; the signature check still applies)
+  for f in SHA256SUMS SHA256SUMS.sigstore.json image-digests.json; do
+    curl -fsSL --retry 3 -o "$TMPD/$f" "$rel/latest/download/$f" ||
+      die "could not read the latest release of $REPO. Is the repository public and does it have a release?"
   done
-  note "files taken from $REPO at release $tag"
+  cosign verify-blob --bundle "$TMPD/SHA256SUMS.sigstore.json" \
+    --certificate-identity "https://github.com/$REPO/.github/workflows/release.yml@refs/heads/main" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com "$TMPD/SHA256SUMS" >/dev/null 2>"$TMPD/cosign.err" || {
+    tail -5 "$TMPD/cosign.err" | sed 's/^/    /' >&2
+    die "the checksum list of the latest release is not signed by the release workflow of $REPO. Nothing was installed."
+  }
+  listed() { awk -v f="$1" '$2 == f {print $1}' "$TMPD/SHA256SUMS"; }
+  matches() { local want; want=$(listed "$1"); [ -n "$want" ] && [ "$want" = "$(sha256sum "$TMPD/$1" | cut -d' ' -f1)" ]; }
+  matches image-digests.json || die "image-digests.json of the latest release does not match its signed checksum list (a release may have been published while it was being read: run this again). Nothing was installed."
+  tag=$(jq -r .version "$TMPD/image-digests.json")
+  printf '%s' "$tag" | grep -Eq '^[A-Za-z0-9._-]+$' || die "unexpected release name '$tag'"
+  files="docker-compose.yml update.sh verify-release.sh pihole-update.service pihole-update-notify.service pihole-update.timer"
+  if [ -n "$(listed update.sh)" ]; then
+    for f in $files; do
+      curl -fsSL --retry 3 -o "$TMPD/$f" "$rel/download/$tag/$f" || die "could not download $f of release $tag"
+      matches "$f" || die "$f of release $tag does not match the release's signed checksum list. Nothing was installed."
+    done
+    ok "release $tag: checksum list signed by $REPO, six files match it"
+  else
+    # Releases before 2026-12-15 did not attach the deployment files. The
+    # signed list says so, which is why this path can't be forced on a newer
+    # release from outside.
+    raw="https://raw.githubusercontent.com/$REPO/$tag"
+    for f in deploy/docker-compose.yml deploy/update.sh scripts/verify-release.sh deploy/pihole-update.service deploy/pihole-update-notify.service deploy/pihole-update.timer; do
+      curl -fsSL --retry 3 -o "$TMPD/$(basename "$f")" "$raw/$f" || die "could not download $f from $raw"
+    done
+    note "release $tag has no signed deployment files; they were taken from the repository at that tag"
+  fi
 fi
 sed -i "s#benheise/pihole-hardened#$REPO#g" "$TMPD/docker-compose.yml"
 install -m 0644 "$TMPD/docker-compose.yml" "$DIR/docker-compose.yml"

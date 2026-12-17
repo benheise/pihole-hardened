@@ -12,6 +12,10 @@
 #                    docker.io/owner/pihole-hardened. It must be listed in the
 #                    release's signed image-digests.json; the digest is the
 #                    same in every registry and the signatures travel with it.
+#        SUMS_OUT    a file name: the verified SHA256SUMS is copied there, so
+#                    the caller can check other files of the release against
+#                    it (the release's install.sh, update.sh and this script
+#                    are in the list)
 # needs: cosign 3.x (the release signs with cosign 3's bundle format), curl,
 #        jq, sha256sum; optional: gh
 # Progress goes to stderr. stdout gets three lines: "version <release>",
@@ -41,16 +45,18 @@ case "$cv" in
   *) fail "cosign 3.x or newer is required, found '${cv:-unknown}' (releases are signed in cosign 3's bundle format)" ;;
 esac
 
+case "${SUMS_OUT:-}" in "" | /*) ;; *) SUMS_OUT="$PWD/$SUMS_OUT" ;; esac
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 cd "$d"
 for f in SHA256SUMS SHA256SUMS.sigstore.json image-digests.json; do
-  curl -fsSLO "$base/$f" || fail "could not download $f from $base"
+  curl -fsSLO --retry 3 --retry-delay 5 "$base/$f" || fail "could not download $f from $base"
 done
 
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \
   --certificate-identity "$W/release.yml@refs/heads/main" --certificate-oidc-issuer "$ISS" \
   SHA256SUMS >/dev/null 2>cosign.err || { tail -5 cosign.err >&2; fail "SHA256SUMS signature (cosign's message is above)"; }
 log "ok  SHA256SUMS signed by $REPO release workflow"
+if [ -n "${SUMS_OUT:-}" ]; then cp SHA256SUMS "$SUMS_OUT"; fi
 
 grep ' image-digests.json$' SHA256SUMS | sha256sum -c - >/dev/null 2>&1 || fail "image-digests.json checksum"
 [ "$(jq -r .image image-digests.json)" = "$IMG" ] || fail "release names a different image"
@@ -69,14 +75,14 @@ log "ok  release $REL -> $IMG@$DIGEST"
 
 cosign verify "$IMG@$DIGEST" \
   --certificate-identity "$W/build.yml@refs/heads/main" --certificate-oidc-issuer "$ISS" \
-  >/dev/null 2>&1 || fail "image signature"
+  >/dev/null 2>cosign.err || { tail -5 cosign.err >&2; fail "image signature (cosign's message is above)"; }
 log "ok  image index signed by $REPO build workflow"
 
 while read -r plat pdig; do
   for t in spdxjson cyclonedx vuln openvex; do
     cosign verify-attestation --type "$t" "$IMG@$pdig" \
       --certificate-identity "$W/release.yml@refs/heads/main" --certificate-oidc-issuer "$ISS" \
-      >/dev/null 2>&1 || fail "$t attestation on $plat"
+      >/dev/null 2>cosign.err || { tail -5 cosign.err >&2; fail "$t attestation on $plat (cosign's message is above)"; }
   done
   log "ok  $plat: SBOM (SPDX, CycloneDX), vulnerability and VEX attestations"
 done < <(jq -r '.platforms[] | "\(.platform) \(.digest)"' image-digests.json)
