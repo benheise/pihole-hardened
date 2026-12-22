@@ -19,16 +19,16 @@
 #   - tini runs as PID 1
 #   - base-layer packages are upgraded ("apk upgrade") at build time
 #   - no "# syntax=" line, so builds don't pull a mutable frontend image
-# The upstream startup scripts are used as they are, except for the five
+# The upstream startup scripts are used as they are, except for the three
 # changes scripts/patch-upstream.sh makes at build. The container starts as
 # root by design: start.sh sets file capabilities on pihole-FTL, then drops
 # to the "pihole" user with capsh before starting FTL.
 
-# Same digest upstream 2026.11.0 pins. To avoid Docker Hub pull limits in CI,
+# Same digest upstream 2026.12.0 pins. To avoid Docker Hub pull limits in CI,
 # the identical image is available as mirror.gcr.io/library/alpine@<same digest>
 # (digests are content addresses, so integrity is unchanged).
 # renovate: datasource=docker depName=docker.io/library/alpine
-ARG BASE_IMAGE=docker.io/library/alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
+ARG BASE_IMAGE=docker.io/library/alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # ---------- fetch: download and verify every upstream input ----------
 FROM ${BASE_IMAGE} AS fetch
@@ -128,14 +128,14 @@ RUN set -eu; \
     adduser -S pihole -G pihole -u "${PIHOLE_UID}"
 WORKDIR /
 
-# Upstream startup scripts from the checkout of the release tag, with five
-# changes: two where root writes through a path the unprivileged pihole user
-# controls (the weekly gravity cron job's log redirect, and the creation of
-# adlists.list at start), and three that take root or the cleartext password
-# out of places that don't need them (update checker, log rotation, the
-# password from the secret file). scripts/patch-upstream.sh explains each; the
-# smoke test fails if root can be made to write through a planted symlink, or
-# if the password shows up in a process environment or on a command line.
+# Upstream startup scripts from the checkout of the release tag, with three
+# changes that take root or the cleartext password out of places that don't
+# need them: update checker, log rotation, and the password from the secret
+# file. (Two more, where root wrote through a path the unprivileged pihole user
+# controls, are fixed upstream since 2026.12.0.) scripts/patch-upstream.sh
+# explains each; the smoke test fails if root can be made to write through a
+# planted symlink, or if the password shows up in a process environment or on
+# a command line.
 COPY --chmod=0755 upstream/src/bash_functions.sh upstream/src/prefix-time.sh upstream/src/start.sh /usr/bin/
 COPY upstream/src/crontab.txt /crontab.txt
 RUN --mount=type=bind,source=scripts/patch-upstream.sh,target=/tmp/patch-upstream.sh \

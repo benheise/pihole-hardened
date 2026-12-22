@@ -2,7 +2,7 @@
 
 A hardened rebuild of the official [Pi-hole Docker image](https://github.com/pi-hole/docker-pi-hole) for Raspberry Pi (arm64, armv7) and amd64. GitHub Actions builds, tests, signs and publishes it with no manual steps, and each release ships with a compliance bundle: SBOMs, vulnerability reports, VEX, SLSA provenance and lab test results.
 
-It stays close to upstream on purpose. It starts from the same Alpine base image, with its packages upgraded at build time, and uses unmodified FTL, Core and Web releases. Upstream's startup scripts are used with five small changes made at build (`scripts/patch-upstream.sh`; see *Root-run jobs* and *Runtime privileges* below); nothing else in Pi-hole's code is changed. The hardening comes from what's removed, how the container runs, and how the image is delivered.
+It stays close to upstream on purpose. It starts from the same Alpine base image, with its packages upgraded at build time, and uses unmodified FTL, Core and Web releases. Upstream's startup scripts are used with three small changes made at build (`scripts/patch-upstream.sh`; see *Root-run jobs* and *Runtime privileges* below); nothing else in Pi-hole's code is changed. The hardening comes from what's removed, how the container runs, and how the image is delivered.
 
 ## What's different from the official image
 

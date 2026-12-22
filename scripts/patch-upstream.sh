@@ -1,7 +1,12 @@
 #!/bin/sh
-# Run once at image build (see Dockerfile). Changes five things in upstream's
-# container scripts. The first two close places where root writes through a
-# path that belongs to the unprivileged "pihole" user. FTL runs as that user,
+# Run once at image build (see Dockerfile). Changes up to five things in
+# upstream's container scripts. Upstream fixed the first two itself in
+# 2026.12.0 (the gravity job runs as pihole; adlists.list is no longer
+# created), so on that release and later only 3 to 5 apply; the patterns for 1
+# and 2 stay in case a line comes back.
+#
+# The first two close places where root writes through a path that belongs
+# to the unprivileged "pihole" user. FTL runs as that user,
 # so these paths are what a compromised FTL could tamper with to reach root
 # inside the container:
 #
